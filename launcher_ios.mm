@@ -21,7 +21,7 @@ static void EnsureFolders(void){
  NSString*iso=FindISO();
  unsigned long long isoSize=0;
  if(iso)isoSize=[fm attributesOfItemAtPath:[Docs() stringByAppendingPathComponent:iso] error:nil].fileSize;
- NSString*line=[NSString stringWithFormat:@"[%@] UFC 3 build 31 launch | device=%@ iOS=%@ | iso=%@ (%llu bytes) | docs=%@\n",
+ NSString*line=[NSString stringWithFormat:@"[%@] UFC 3 build 32 launch | device=%@ iOS=%@ | iso=%@ (%llu bytes) | docs=%@\n",
   [df stringFromDate:NSDate.date],UIDevice.currentDevice.model,
   UIDevice.currentDevice.systemVersion,iso?:@"(none)",isoSize,Docs()];
  NSString*logPath=[logs stringByAppendingPathComponent:@"launch.log"];
@@ -37,21 +37,12 @@ static UIColor* Panel(void){return C(.10,.07,.08,.98);}
 static UIColor* Track(void){return C(.20,.11,.13,1);}
 
 static NSString* ModsInfo(void){
- NSString*envPath=[Docs() stringByAppendingPathComponent:@"ufc3.env"];
- NSString*txt=[NSString stringWithContentsOfFile:envPath encoding:NSUTF8StringEncoding error:nil];
- if(!txt){[@"MODS_DIR=mods\n" writeToFile:envPath atomically:YES encoding:NSUTF8StringEncoding error:nil];txt=@"MODS_DIR=mods";}
- NSString*dir=nil;
- for(NSString*line in [txt componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet]){
-  NSString*t=[line stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
-  if([t hasPrefix:@"MODS_DIR="])dir=[[t substringFromIndex:9] stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@" \""]];
- }
- if(!dir.length)dir=@"mods";
- NSString*full=[dir hasPrefix:@"/"]?dir:[Docs() stringByAppendingPathComponent:dir];
+ NSString*full=[Docs() stringByAppendingPathComponent:@"mods"];
  [[NSFileManager defaultManager] createDirectoryAtPath:full withIntermediateDirectories:YES attributes:nil error:nil];
  setenv("UFC3_MODS_DIR",full.UTF8String,1);setenv("MODS_DIR",full.UTF8String,1);
  NSArray*files=[[NSFileManager defaultManager] contentsOfDirectoryAtPath:full error:nil];
- NSLog(@"[UFC3] env=%@ MODS_DIR=%@ files=%@",envPath,full,files);
- return [NSString stringWithFormat:@"%@ (%lu ไฟล์)",dir,(unsigned long)files.count];
+ NSLog(@"[UFC3] mods=%@ files=%@",full,files);
+ return [NSString stringWithFormat:@"mods (%lu ไฟล์)",(unsigned long)files.count];
 }
 
 // --- Game install: engine reads an extracted folder (game_data_root), not
@@ -350,7 +341,7 @@ static BOOL OverlayMods(NSString*mods,NSString*assets){
  icon.layer.cornerRadius=12;icon.translatesAutoresizingMaskIntoConstraints=NO;
  UILabel*title=[self lab:@"UFC Undisputed 3" s:24 b:YES col:UIColor.whiteColor];
  title.adjustsFontSizeToFitWidth=YES;title.minimumScaleFactor=.7;
- UILabel*ver=[self lab:@"เวอร์ชัน 1.5 build 31" s:13 b:NO col:C(.82,.70,.72,1)];
+ UILabel*ver=[self lab:@"เวอร์ชัน 1.5 build 32" s:13 b:NO col:C(.82,.70,.72,1)];
  self.status=[self lab:@"" s:13 b:NO col:C(.90,.82,.84,1)];
  self.status.numberOfLines=2;self.status.lineBreakMode=NSLineBreakByTruncatingMiddle;
  UIButton*sel=[self btn:@"นำเข้า ISO" s:14];
@@ -486,7 +477,7 @@ static BOOL OverlayMods(NSString*mods,NSString*assets){
     @[@"เสียงพากย์",@"เสียงผู้บรรยายและนักสู้",[self sliderCtl:.8]],
     @[@"เสียงเอฟเฟกต์",@"เสียงหมัด เสียงฝูงชน",[self sliderCtl:.8]]],
   @[@[@"ภาษาเกม",@"เมนูเกมภาษาไทยเมื่อวางโฟลเดอร์ mods",[self segment:@[@"ไทย",@"English"] tags:nil width:170 selected:0]],
-    @[@"โฟลเดอร์ม็อด",@"อ่านจากไฟล์ ufc3.env",self.modsValue],
+    @[@"โฟลเดอร์ม็อด",@"โฟลเดอร์ mods ในแอป",self.modsValue],
     @[@"เซฟคลาวด์",@"สำรองไฟล์เซฟออกไปเก็บ",save2]],
   @[@[@"เตรียมเอฟเฟกต์เบื้องหลัง",@"กระตุกน้อยลงเมื่อเข้าฉากใหม่",[self sw:YES]],
     @[@"เตรียมเอฟเฟกต์เก่าตอนเปิดเกม",@"ฉากที่เคยเข้าจะลื่นตั้งแต่แรก",[self sw:YES]],
