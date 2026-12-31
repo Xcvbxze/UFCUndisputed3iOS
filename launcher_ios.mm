@@ -3,7 +3,17 @@
 #include <stdlib.h>
 static dispatch_semaphore_t g_sem; static UIWindow* g_win; static BOOL g_started=NO; static BOOL g_done=NO; static int g_fps=60; static int g_res=512;
 static NSString* Docs(void){return [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory,NSUserDomainMask,YES) firstObject];}
-static NSString* FindISO(void){for(NSString*f in [[NSFileManager defaultManager] contentsOfDirectoryAtPath:Docs() error:nil]) if([[f lowercaseString] hasSuffix:@".iso"]) return f; return nil;}
+static NSString* FindISO(void){
+ // Accept .iso AND .img (Jo's game file is rom.img); pick the largest
+ // candidate so a stray small .iso never shadows the real game.
+ NSString*best=nil; unsigned long long bestSize=0;
+ for(NSString*f in [[NSFileManager defaultManager] contentsOfDirectoryAtPath:Docs() error:nil]){
+  NSString*low=f.lowercaseString;
+  if(!([low hasSuffix:@".iso"]||[low hasSuffix:@".img"]))continue;
+  unsigned long long sz=[[NSFileManager defaultManager]
+   attributesOfItemAtPath:[Docs() stringByAppendingPathComponent:f] error:nil].fileSize;
+  if(sz>bestSize){bestSize=sz;best=f;}}
+ return best;}
 // Build 27: like other ports, create Documents/logs and Documents/user on
 // launch and write a launch log into logs/ (visible in Files app).
 static BOOL g_foldersReady=NO;
@@ -21,14 +31,20 @@ static void EnsureFolders(void){
  setenv("UFC3_LOG_DIR",logs.UTF8String,1);
  setenv("UFC3_USER_DIR",user.UTF8String,1);
  setenv("UFC3_MODS_DIR",mods.UTF8String,1);setenv("MODS_DIR",mods.UTF8String,1);
- // Build 33 anti-stutter, set at launch (before any engine thread starts):
+ // Build 35 anti-stutter, set at launch (before any engine thread starts):
  // persistent shader cache in Documents, async shader compile, vsync off
  // (frame limit still paces), MoltenVK fast paths, quiet MoltenVK logging.
  setenv("UFC3_CACHE_DIR",cache.UTF8String,1);
- setenv("REX_CACHE_ROOT",cache.UTF8String,1);
+ // Real cvar env names are REX_<CVAR> (cvar.cpp FlagNameToEnvVar) and
+ // ApplyEnvironment runs AFTER ufc_launcher_wait returns, so these land.
+ // REX_USER_DATA_ROOT is critical: without it OnConfigurePaths points
+ // user_data_root at <app bundle>/userdata, which is read-only on iOS.
+ setenv("REX_CACHE_PATH",cache.UTF8String,1);
+ setenv("REX_USER_DATA_ROOT",user.UTF8String,1);
+ setenv("REX_MODS_ROOT",mods.UTF8String,1);
+ setenv("REX_GPU_BACKEND","vulkan",1);
  setenv("XDG_CACHE_HOME",cache.UTF8String,1);
- setenv("REX_GPU_VSYNC","0",1);setenv("REX_VSYNC","0",1);
- setenv("REX_GPU_ASYNC_SHADER_COMPILATION","1",1);
+ setenv("REX_VSYNC","0",1);
  setenv("REX_ASYNC_SHADER_COMPILATION","1",1);
  setenv("MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS","0",1);
  setenv("MVK_CONFIG_PREFILL_METAL_COMMAND_BUFFERS","1",1);
@@ -40,7 +56,7 @@ static void EnsureFolders(void){
  NSString*iso=FindISO();
  unsigned long long isoSize=0;
  if(iso)isoSize=[fm attributesOfItemAtPath:[Docs() stringByAppendingPathComponent:iso] error:nil].fileSize;
- NSString*line=[NSString stringWithFormat:@"[%@] UFC 3 build 33 launch | device=%@ iOS=%@ | iso=%@ (%llu bytes) | docs=%@\n",
+ NSString*line=[NSString stringWithFormat:@"[%@] UFC 3 build 35 launch | device=%@ iOS=%@ | iso=%@ (%llu bytes) | docs=%@\n",
   [df stringFromDate:NSDate.date],UIDevice.currentDevice.model,
   UIDevice.currentDevice.systemVersion,iso?:@"(none)",isoSize,Docs()];
  NSString*logPath=[logs stringByAppendingPathComponent:@"launch.log"];
@@ -394,7 +410,7 @@ static BOOL OverlayMods(NSString*modsIn,NSString*assets){
  icon.layer.cornerRadius=12;icon.translatesAutoresizingMaskIntoConstraints=NO;
  UILabel*title=[self lab:@"UFC Undisputed 3" s:24 b:YES col:UIColor.whiteColor];
  title.adjustsFontSizeToFitWidth=YES;title.minimumScaleFactor=.7;
- UILabel*ver=[self lab:@"เวอร์ชัน 1.5 build 33" s:13 b:NO col:C(.82,.70,.72,1)];
+ UILabel*ver=[self lab:@"เวอร์ชัน 1.5 build 35" s:13 b:NO col:C(.82,.70,.72,1)];
  self.status=[self lab:@"" s:13 b:NO col:C(.90,.82,.84,1)];
  self.status.numberOfLines=2;self.status.lineBreakMode=NSLineBreakByTruncatingMiddle;
  UIButton*sel=[self btn:@"นำเข้า ISO" s:14];
@@ -557,12 +573,30 @@ static BOOL OverlayMods(NSString*modsIn,NSString*assets){
  pk.delegate=self;[self presentViewController:pk animated:YES completion:nil];}
 -(void)documentPicker:(UIDocumentPickerViewController*)c didPickDocumentsAtURLs:(NSArray<NSURL*>*)urls{
  NSURL*u=urls.firstObject;if(!u)return;
- BOOL sc=[u startAccessingSecurityScopedResource];
- NSString*dest=[Docs() stringByAppendingPathComponent:@"UFC Undisputed 3.iso"];
- NSFileManager*fm=NSFileManager.defaultManager;
- [fm removeItemAtPath:dest error:nil];
- [fm copyItemAtPath:u.path toPath:dest error:nil];
- if(sc)[u stopAccessingSecurityScopedResource];[self refresh];}
+ // Copying ~7.8 GB synchronously on the main thread freezes the UI and
+ // iOS watchdog-kills the app (looks like a black screen / crash).
+ // Copy on a background queue to a temp name; only swap on success so a
+ // failed import never deletes a working ISO. Errors are shown+logged.
+ self.status.text=@"กำลังนำเข้าไฟล์เกม\nรอสักครู่ อย่าปิดแอป"; self.playBtn.enabled=NO;
+ dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
+  BOOL sc=[u startAccessingSecurityScopedResource];
+  NSString*dest=[Docs() stringByAppendingPathComponent:@"UFC Undisputed 3.iso"];
+  NSString*tmp=[dest stringByAppendingString:@".importing"];
+  NSFileManager*fm=NSFileManager.defaultManager;
+  [fm removeItemAtPath:tmp error:nil];
+  NSError*err=nil;
+  BOOL ok=[fm copyItemAtPath:u.path toPath:tmp error:&err];
+  if(sc)[u stopAccessingSecurityScopedResource];
+  if(ok){[fm removeItemAtPath:dest error:nil];
+   ok=[fm moveItemAtPath:tmp toPath:dest error:&err];}
+  unsigned long long sz=ok?[fm attributesOfItemAtPath:dest error:nil].fileSize:0;
+  LogLine([NSString stringWithFormat:@"import: ok=%d size=%llu error=%@",
+   ok,sz,err.localizedDescription?:@"(none)"]);
+  dispatch_async(dispatch_get_main_queue(),^{
+   if(ok)[self refresh];
+   else{self.status.text=[NSString stringWithFormat:@"นำเข้าไฟล์เกมไม่สำเร็จ\n%@",
+     err.localizedDescription?:@"ไฟล์อาจเสียหายหรือพื้นที่เต็ม"];
+    self.playBtn.enabled=FindISO()!=nil;}});});}
 -(void)shareItems:(NSArray*)items{
  [self presentViewController:[[UIActivityViewController alloc]
   initWithActivityItems:items applicationActivities:nil] animated:YES completion:nil];}
@@ -617,7 +651,7 @@ static BOOL OverlayMods(NSString*modsIn,NSString*assets){
  dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
   NSString*err=nil;
   @try{
-   // Build 33: Thai overlay runs on EVERY Play (not only first install),
+   // Build 35: Thai overlay runs on EVERY Play (not only first install),
    // so updating Documents/mods always takes effect on the next launch.
    NSString*mods=[Docs() stringByAppendingPathComponent:@"mods"];
    [fm createDirectoryAtPath:mods withIntermediateDirectories:YES attributes:nil error:nil];
@@ -628,7 +662,20 @@ static BOOL OverlayMods(NSString*modsIn,NSString*assets){
    else LogLine(@"play: mods folder empty, playing without Thai mod");
    NSString*escaped=[[assets stringByReplacingOccurrencesOfString:@"\\" withString:@"\\\\"]
     stringByReplacingOccurrencesOfString:@"\"" withString:@"\\\""];
-   NSString*toml=[NSString stringWithFormat:@"game_data_root = \"%@\"\n",escaped];
+   NSString*escUser=[[ [Docs() stringByAppendingPathComponent:@"user"]
+    stringByReplacingOccurrencesOfString:@"\\" withString:@"\\\\"]
+    stringByReplacingOccurrencesOfString:@"\"" withString:@"\\\""];
+   NSString*escCache=[[ [Docs() stringByAppendingPathComponent:@"cache"]
+    stringByReplacingOccurrencesOfString:@"\\" withString:@"\\\\"]
+    stringByReplacingOccurrencesOfString:@"\"" withString:@"\\\""];
+   NSString*escMods=[[mods stringByReplacingOccurrencesOfString:@"\\" withString:@"\\\\"]
+    stringByReplacingOccurrencesOfString:@"\"" withString:@"\\\""];
+   // Engine reads Documents/ufc3.toml (GetAppRootFolder=Documents on iOS,
+   // name "ufc3"). user_data_root/cache_path MUST be here or in env:
+   // otherwise OnConfigurePaths falls back to the read-only app bundle.
+   NSString*toml=[NSString stringWithFormat:
+    @"game_data_root = \"%@\"\nuser_data_root = \"%@\"\ncache_path = \"%@\"\nmods_root = \"%@\"\ngpu_backend = \"vulkan\"\n",
+    escaped,escUser,escCache,escMods];
    NSError*werr=nil;
    NSString*tomlPath=[Docs() stringByAppendingPathComponent:@"ufc3.toml"];
    if(![toml writeToFile:tomlPath atomically:YES encoding:NSUTF8StringEncoding error:&werr])
@@ -643,9 +690,11 @@ static BOOL OverlayMods(NSString*modsIn,NSString*assets){
    // Also point cwd + env at Documents so the engine finds ufc3.toml
    // regardless of which search path it uses.
    [[NSFileManager defaultManager]changeCurrentDirectoryPath:Docs()];
-   setenv("UFC3_CONFIG",tomlPath.UTF8String,1);
-   setenv("UFC3_GAME_DATA_ROOT",assets.UTF8String,1);
    setenv("REX_GAME_DATA_ROOT",assets.UTF8String,1);
+   setenv("REX_USER_DATA_ROOT",[[Docs() stringByAppendingPathComponent:@"user"] UTF8String],1);
+   setenv("REX_CACHE_PATH",[[Docs() stringByAppendingPathComponent:@"cache"] UTF8String],1);
+   setenv("REX_MODS_ROOT",mods.UTF8String,1);
+   setenv("REX_GPU_BACKEND","vulkan",1);
   }@catch(NSException*e){err=e.reason;
    LogLine([NSString stringWithFormat:@"play: prepare exception %@",e.reason]);}
   dispatch_async(dispatch_get_main_queue(),^{
@@ -661,20 +710,19 @@ static BOOL OverlayMods(NSString*modsIn,NSString*assets){
     initWithInterfaceOrientations:UIInterfaceOrientationMaskLandscape] errorHandler:nil];}
  [UIViewController attemptRotationToDeviceOrientation];
  g_win.hidden=YES;ModsInfo();
- setenv("UFC3_FPS",[[NSString stringWithFormat:@"%d",g_fps] UTF8String],1);
- setenv("UFC3_RES",[[NSString stringWithFormat:@"%d",g_res] UTF8String],1);
- setenv("REX_GPU_FRAME_LIMIT",[[NSString stringWithFormat:@"%d",g_fps] UTF8String],1);
- // Build 33 anti-stutter (also set at launch in EnsureFolders): persistent shader/pipeline cache in Documents
+ // NOTE: there is no frame-limit cvar in this SDK (REX_GPU_FRAME_LIMIT
+ // was a no-op); fps/resolution are logged only until wired for real.
+ // resolution cvar takes presets like "720p"; map our res height to it.
+ setenv("REX_RESOLUTION",[[NSString stringWithFormat:@"%dp",g_res] UTF8String],1);
+ // Build 35 anti-stutter (also set at launch in EnsureFolders): persistent shader/pipeline cache in Documents
  // (survives relaunch, so shaders compile once), async shader compile,
  // vsync off (frame limit above still paces), MoltenVK fast paths.
  NSString*cache=[Docs() stringByAppendingPathComponent:@"cache"];
  [[NSFileManager defaultManager]createDirectoryAtPath:cache withIntermediateDirectories:YES attributes:nil error:nil];
  setenv("UFC3_CACHE_DIR",cache.UTF8String,1);
- setenv("REX_CACHE_ROOT",cache.UTF8String,1);
+ setenv("REX_CACHE_PATH",cache.UTF8String,1);
  setenv("XDG_CACHE_HOME",cache.UTF8String,1);
- setenv("REX_GPU_VSYNC","0",1);
  setenv("REX_VSYNC","0",1);
- setenv("REX_GPU_ASYNC_SHADER_COMPILATION","1",1);
  setenv("REX_ASYNC_SHADER_COMPILATION","1",1);
  setenv("MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS","0",1);
  setenv("MVK_CONFIG_PREFILL_METAL_COMMAND_BUFFERS","1",1);
