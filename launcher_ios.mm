@@ -12,16 +12,35 @@ static void EnsureFolders(void){
  NSFileManager*fm=NSFileManager.defaultManager;
  NSString*logs=[Docs() stringByAppendingPathComponent:@"logs"];
  NSString*user=[Docs() stringByAppendingPathComponent:@"user"];
+ NSString*mods=[Docs() stringByAppendingPathComponent:@"mods"];
+ NSString*cache=[Docs() stringByAppendingPathComponent:@"cache"];
  [fm createDirectoryAtPath:logs withIntermediateDirectories:YES attributes:nil error:nil];
  [fm createDirectoryAtPath:user withIntermediateDirectories:YES attributes:nil error:nil];
+ [fm createDirectoryAtPath:mods withIntermediateDirectories:YES attributes:nil error:nil];
+ [fm createDirectoryAtPath:cache withIntermediateDirectories:YES attributes:nil error:nil];
  setenv("UFC3_LOG_DIR",logs.UTF8String,1);
  setenv("UFC3_USER_DIR",user.UTF8String,1);
+ setenv("UFC3_MODS_DIR",mods.UTF8String,1);setenv("MODS_DIR",mods.UTF8String,1);
+ // Build 33 anti-stutter, set at launch (before any engine thread starts):
+ // persistent shader cache in Documents, async shader compile, vsync off
+ // (frame limit still paces), MoltenVK fast paths, quiet MoltenVK logging.
+ setenv("UFC3_CACHE_DIR",cache.UTF8String,1);
+ setenv("REX_CACHE_ROOT",cache.UTF8String,1);
+ setenv("XDG_CACHE_HOME",cache.UTF8String,1);
+ setenv("REX_GPU_VSYNC","0",1);setenv("REX_VSYNC","0",1);
+ setenv("REX_GPU_ASYNC_SHADER_COMPILATION","1",1);
+ setenv("REX_ASYNC_SHADER_COMPILATION","1",1);
+ setenv("MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS","0",1);
+ setenv("MVK_CONFIG_PREFILL_METAL_COMMAND_BUFFERS","1",1);
+ setenv("MVK_CONFIG_FAST_MATH_ENABLED","1",1);
+ setenv("MVK_CONFIG_RESUME_LOST_DEVICE","1",1);
+ setenv("MVK_CONFIG_LOG_LEVEL","0",1);
  NSDateFormatter*df=[NSDateFormatter new];
  df.dateFormat=@"yyyy-MM-dd HH:mm:ss";
  NSString*iso=FindISO();
  unsigned long long isoSize=0;
  if(iso)isoSize=[fm attributesOfItemAtPath:[Docs() stringByAppendingPathComponent:iso] error:nil].fileSize;
- NSString*line=[NSString stringWithFormat:@"[%@] UFC 3 build 32 launch | device=%@ iOS=%@ | iso=%@ (%llu bytes) | docs=%@\n",
+ NSString*line=[NSString stringWithFormat:@"[%@] UFC 3 build 33 launch | device=%@ iOS=%@ | iso=%@ (%llu bytes) | docs=%@\n",
   [df stringFromDate:NSDate.date],UIDevice.currentDevice.model,
   UIDevice.currentDevice.systemVersion,iso?:@"(none)",isoSize,Docs()];
  NSString*logPath=[logs stringByAppendingPathComponent:@"launch.log"];
@@ -186,24 +205,58 @@ static BOOL InstallGame(NSString*isoPath,NSString*assets){
  g_installError=@"ไม่พบโครงสร้างเกม Xbox 360 ในไฟล์ ISO นี้";
  LogLine(@"install: no XDVDFS header found");
  return NO;}
-static BOOL OverlayMods(NSString*mods,NSString*assets){
+static NSString* ResolveModsRoot(NSString*mods){
  NSFileManager*fm=NSFileManager.defaultManager;
- long copied=0,failed=0;
+ // Correct layout is Documents/mods/DAT/... . If the user unzipped one
+ // level too deep (mods/mods/DAT) use the inner folder instead of
+ // silently overlaying nothing useful.
+ if([fm fileExistsAtPath:[mods stringByAppendingPathComponent:@"DAT"]])return mods;
+ NSString*nested=[mods stringByAppendingPathComponent:@"mods"];
+ if([fm fileExistsAtPath:[nested stringByAppendingPathComponent:@"DAT"]]){
+  LogLine(@"mods: found nested mods/mods, using inner folder");return nested;}
+ return mods;}
+static BOOL OverlayMods(NSString*modsIn,NSString*assets){
+ NSFileManager*fm=NSFileManager.defaultManager;
+ NSString*mods=ResolveModsRoot(modsIn);
+ long copied=0,failed=0,verified=0,skipped=0;
  for(NSString*rel in [fm enumeratorAtPath:mods]){
   @autoreleasepool{
+  NSString*base=rel.lastPathComponent.lowercaseString;
+  if([base isEqualToString:@"ufc3.env"]||[base isEqualToString:@"readme.txt"]||
+     [base isEqualToString:@".ds_store"]){skipped++;continue;}
   NSString*src=[mods stringByAppendingPathComponent:rel];
   NSString*dst=[assets stringByAppendingPathComponent:rel];
   BOOL isDir; if(![fm fileExistsAtPath:src isDirectory:&isDir])continue;
   if(isDir)[fm createDirectoryAtPath:dst withIntermediateDirectories:YES attributes:nil error:nil];
   else{
    [fm createDirectoryAtPath:dst.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
-   [fm removeItemAtPath:dst error:nil];
+   // Copy to a temp file first, then swap: a failed copy must never
+   // delete the original game file and leave a hole in assets/.
+   NSString*tmp=[dst stringByAppendingString:@".ufc3tmp"];
+   [fm removeItemAtPath:tmp error:nil];
    NSError*err=nil;
-   if([fm copyItemAtPath:src toPath:dst error:&err])copied++;
+   if([fm copyItemAtPath:src toPath:tmp error:&err]){
+    [fm removeItemAtPath:dst error:nil];
+    if([fm moveItemAtPath:tmp toPath:dst error:&err]){
+     copied++;
+     unsigned long long ss=[fm attributesOfItemAtPath:src error:nil].fileSize;
+     unsigned long long ds=[fm attributesOfItemAtPath:dst error:nil].fileSize;
+     if(ss==ds&&ds>0)verified++;
+     else{failed++;LogLine([NSString stringWithFormat:@"mods: size mismatch %@ src=%llu dst=%llu",rel,ss,ds]);}}
+    else{failed++;[fm removeItemAtPath:tmp error:nil];
+     LogLine([NSString stringWithFormat:@"mods: replace failed %@ (%@)",rel,err.localizedDescription]);}}
    else{failed++;LogLine([NSString stringWithFormat:@"mods: copy failed %@ (%@)",rel,err.localizedDescription]);}}}}
- LogLine([NSString stringWithFormat:@"mods: overlaid %ld files, %ld failed, from %@",copied,failed,mods]);
- return failed==0;}
-
+ // Sentinel check: prove the Thai files really landed in assets/.
+ NSString*ytx=[assets stringByAppendingPathComponent:@"DAT/ytx/EN"];
+ NSString*fonts=[assets stringByAppendingPathComponent:@"DAT/fonts"];
+ long ytxCount=0,fontCount=0;
+ for(NSString*f in [fm contentsOfDirectoryAtPath:ytx error:nil])
+  if([f.lowercaseString hasSuffix:@".ytx"])ytxCount++;
+ for(NSString*f in [fm contentsOfDirectoryAtPath:fonts error:nil])
+  if([f.lowercaseString hasSuffix:@".xpr"])fontCount++;
+ LogLine([NSString stringWithFormat:@"mods: overlaid %ld files (%ld verified, %ld failed, %ld skipped) from %@ | assets DAT/ytx/EN=%ld .ytx, DAT/fonts=%ld .xpr",
+  copied,verified,failed,skipped,mods,ytxCount,fontCount]);
+ return failed==0&&copied>0;}
 @interface UFCLauncherVC:UIViewController<UIDocumentPickerDelegate>
 @property(nonatomic,strong)UILabel*status,*modsValue;
 @property(nonatomic,strong)UIButton*playBtn;
@@ -341,7 +394,7 @@ static BOOL OverlayMods(NSString*mods,NSString*assets){
  icon.layer.cornerRadius=12;icon.translatesAutoresizingMaskIntoConstraints=NO;
  UILabel*title=[self lab:@"UFC Undisputed 3" s:24 b:YES col:UIColor.whiteColor];
  title.adjustsFontSizeToFitWidth=YES;title.minimumScaleFactor=.7;
- UILabel*ver=[self lab:@"เวอร์ชัน 1.5 build 32" s:13 b:NO col:C(.82,.70,.72,1)];
+ UILabel*ver=[self lab:@"เวอร์ชัน 1.5 build 33" s:13 b:NO col:C(.82,.70,.72,1)];
  self.status=[self lab:@"" s:13 b:NO col:C(.90,.82,.84,1)];
  self.status.numberOfLines=2;self.status.lineBreakMode=NSLineBreakByTruncatingMiddle;
  UIButton*sel=[self btn:@"นำเข้า ISO" s:14];
@@ -564,9 +617,15 @@ static BOOL OverlayMods(NSString*mods,NSString*assets){
  dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
   NSString*err=nil;
   @try{
+   // Build 33: Thai overlay runs on EVERY Play (not only first install),
+   // so updating Documents/mods always takes effect on the next launch.
    NSString*mods=[Docs() stringByAppendingPathComponent:@"mods"];
-   if([fm fileExistsAtPath:mods])OverlayMods(mods,assets);
-   else LogLine(@"play: no mods folder, skipping overlay");
+   [fm createDirectoryAtPath:mods withIntermediateDirectories:YES attributes:nil error:nil];
+   BOOL modsPresent=[fm contentsOfDirectoryAtPath:mods error:nil].count>0;
+   if(modsPresent){
+    if(!OverlayMods(mods,assets))
+     LogLine(@"play: WARNING mods overlay incomplete, Thai may not show (see mods: lines above)");}
+   else LogLine(@"play: mods folder empty, playing without Thai mod");
    NSString*escaped=[[assets stringByReplacingOccurrencesOfString:@"\\" withString:@"\\\\"]
     stringByReplacingOccurrencesOfString:@"\"" withString:@"\\\""];
    NSString*toml=[NSString stringWithFormat:@"game_data_root = \"%@\"\n",escaped];
@@ -575,6 +634,12 @@ static BOOL OverlayMods(NSString*mods,NSString*assets){
    if(![toml writeToFile:tomlPath atomically:YES encoding:NSUTF8StringEncoding error:&werr])
     err=[NSString stringWithFormat:@"เขียนไฟล์ตั้งค่าไม่ได้: %@",werr.localizedDescription];
    else LogLine([NSString stringWithFormat:@"play: ufc3.toml written: %@",toml]);
+   // Extra copies where the engine might look for its config.
+   [toml writeToFile:[assets stringByAppendingPathComponent:@"ufc3.toml"]
+    atomically:YES encoding:NSUTF8StringEncoding error:nil];
+   [toml writeToFile:[[Docs() stringByAppendingPathComponent:@"user"]
+    stringByAppendingPathComponent:@"ufc3.toml"]
+    atomically:YES encoding:NSUTF8StringEncoding error:nil];
    // Also point cwd + env at Documents so the engine finds ufc3.toml
    // regardless of which search path it uses.
    [[NSFileManager defaultManager]changeCurrentDirectoryPath:Docs()];
@@ -599,7 +664,7 @@ static BOOL OverlayMods(NSString*mods,NSString*assets){
  setenv("UFC3_FPS",[[NSString stringWithFormat:@"%d",g_fps] UTF8String],1);
  setenv("UFC3_RES",[[NSString stringWithFormat:@"%d",g_res] UTF8String],1);
  setenv("REX_GPU_FRAME_LIMIT",[[NSString stringWithFormat:@"%d",g_fps] UTF8String],1);
- // Build 25 anti-stutter: persistent shader/pipeline cache in Documents
+ // Build 33 anti-stutter (also set at launch in EnsureFolders): persistent shader/pipeline cache in Documents
  // (survives relaunch, so shaders compile once), async shader compile,
  // vsync off (frame limit above still paces), MoltenVK fast paths.
  NSString*cache=[Docs() stringByAppendingPathComponent:@"cache"];
@@ -615,7 +680,8 @@ static BOOL OverlayMods(NSString*mods,NSString*assets){
  setenv("MVK_CONFIG_PREFILL_METAL_COMMAND_BUFFERS","1",1);
  setenv("MVK_CONFIG_FAST_MATH_ENABLED","1",1);
  setenv("MVK_CONFIG_RESUME_LOST_DEVICE","1",1);
- LogLine(@"play: env set, signalling engine start");
+ setenv("MVK_CONFIG_LOG_LEVEL","0",1);
+ LogLine([NSString stringWithFormat:@"play: env set fps=%d res=%d, signalling engine start",g_fps,g_res]);
  [self dismissViewControllerAnimated:NO completion:nil];
  g_done=YES;if(g_sem)dispatch_semaphore_signal(g_sem);}
 @end
