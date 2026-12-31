@@ -21,7 +21,7 @@ static void EnsureFolders(void){
  NSString*iso=FindISO();
  unsigned long long isoSize=0;
  if(iso)isoSize=[fm attributesOfItemAtPath:[Docs() stringByAppendingPathComponent:iso] error:nil].fileSize;
- NSString*line=[NSString stringWithFormat:@"[%@] UFC 3 build 28 launch | device=%@ iOS=%@ | iso=%@ (%llu bytes) | docs=%@\n",
+ NSString*line=[NSString stringWithFormat:@"[%@] UFC 3 build 29 launch | device=%@ iOS=%@ | iso=%@ (%llu bytes) | docs=%@\n",
   [df stringFromDate:NSDate.date],UIDevice.currentDevice.model,
   UIDevice.currentDevice.systemVersion,iso?:@"(none)",isoSize,Docs()];
  NSString*logPath=[logs stringByAppendingPathComponent:@"launch.log"];
@@ -350,14 +350,13 @@ static BOOL OverlayMods(NSString*mods,NSString*assets){
  icon.layer.cornerRadius=12;icon.translatesAutoresizingMaskIntoConstraints=NO;
  UILabel*title=[self lab:@"UFC Undisputed 3" s:24 b:YES col:UIColor.whiteColor];
  title.adjustsFontSizeToFitWidth=YES;title.minimumScaleFactor=.7;
- UILabel*ver=[self lab:@"เวอร์ชัน 1.5 build 28" s:13 b:NO col:C(.82,.70,.72,1)];
+ UILabel*ver=[self lab:@"เวอร์ชัน 1.5 build 29" s:13 b:NO col:C(.82,.70,.72,1)];
  self.status=[self lab:@"" s:13 b:NO col:C(.90,.82,.84,1)];
  self.status.numberOfLines=2;self.status.lineBreakMode=NSLineBreakByTruncatingMiddle;
- UIButton*sel=[self btn:@"เลือกไฟล์ ISO" s:14];
+ UIButton*sel=[self btn:@"นำเข้า ISO" s:14];
  [sel addTarget:self action:@selector(selectISO) forControlEvents:UIControlEventTouchUpInside];
- UILabel*credit=[self lab:@"Credit: JoJo" s:15 b:YES col:Accent()];
- credit.textAlignment=NSTextAlignmentCenter;
- credit.backgroundColor=Track();credit.layer.cornerRadius=12;credit.clipsToBounds=YES;
+ UILabel*credit=[self lab:@"Credit: JoJo" s:13 b:YES col:Accent()];
+ credit.textAlignment=NSTextAlignmentLeft;
  self.playBtn=[self btn:@"เล่น" s:20];
  self.playBtn.backgroundColor=Accent();self.playBtn.layer.cornerRadius=14;
  [self.playBtn setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
@@ -384,7 +383,10 @@ static BOOL OverlayMods(NSString*mods,NSString*assets){
   [icon.heightAnchor constraintEqualToAnchor:icon.widthAnchor multiplier:(140.0/340.0)],
   [title.leadingAnchor constraintEqualToAnchor:left.leadingAnchor],
   [title.trailingAnchor constraintEqualToAnchor:left.trailingAnchor],
-  [title.topAnchor constraintEqualToAnchor:icon.bottomAnchor constant:10],
+  [credit.leadingAnchor constraintEqualToAnchor:left.leadingAnchor],
+  [credit.trailingAnchor constraintEqualToAnchor:left.trailingAnchor],
+  [credit.topAnchor constraintEqualToAnchor:icon.bottomAnchor constant:6],
+  [title.topAnchor constraintEqualToAnchor:credit.bottomAnchor constant:6],
   [ver.leadingAnchor constraintEqualToAnchor:left.leadingAnchor],
   [ver.topAnchor constraintEqualToAnchor:title.bottomAnchor constant:2],
   [self.status.leadingAnchor constraintEqualToAnchor:left.leadingAnchor],
@@ -394,10 +396,6 @@ static BOOL OverlayMods(NSString*mods,NSString*assets){
   [sel.trailingAnchor constraintEqualToAnchor:left.trailingAnchor],
   [sel.heightAnchor constraintEqualToConstant:40],
   [sel.topAnchor constraintEqualToAnchor:self.status.bottomAnchor constant:10],
-  [credit.leadingAnchor constraintEqualToAnchor:left.leadingAnchor],
-  [credit.trailingAnchor constraintEqualToAnchor:left.trailingAnchor],
-  [credit.heightAnchor constraintEqualToConstant:44],
-  [credit.bottomAnchor constraintEqualToAnchor:self.playBtn.topAnchor constant:-10],
   [self.playBtn.leadingAnchor constraintEqualToAnchor:left.leadingAnchor],
   [self.playBtn.trailingAnchor constraintEqualToAnchor:left.trailingAnchor],
   [self.playBtn.heightAnchor constraintEqualToConstant:56],
