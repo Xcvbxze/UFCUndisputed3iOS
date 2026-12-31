@@ -2,6 +2,72 @@
 #include <dispatch/dispatch.h>
 #include <stdlib.h>
 static dispatch_semaphore_t g_sem; static UIWindow* g_win; static BOOL g_started=NO; static BOOL g_done=NO; static int g_fps=60; static int g_res=512;
+// Build 36: every menu row maps to a real SDK cvar (env REX_<CVAR>, applied
+// by ApplyEnvironment after ufc_launcher_wait returns) or a real launcher
+// action. Rows with no engine support were removed, not faked.
+static int g_vsync=0,g_fxaa=0,g_msaa=1,g_letterbox=1,g_safeArea=100,g_dither=0;
+static int g_mute=0,g_rumble=1,g_fpsCounter=0,g_thai=1;
+static int g_asyncShader=1,g_storeShaders=1,g_skipIncomplete=1,g_depthConvert=0;
+static BOOL g_settingsLoaded=NO;
+static void LoadSettings(void){
+ if(g_settingsLoaded)return; g_settingsLoaded=YES;
+ NSUserDefaults*d=NSUserDefaults.standardUserDefaults;
+ if(![d objectForKey:@"ufc36_saved"])return;
+ g_fps=(int)[d integerForKey:@"ufc36_fps"]; g_res=(int)[d integerForKey:@"ufc36_res"];
+ g_vsync=(int)[d integerForKey:@"ufc36_vsync"]; g_fxaa=(int)[d integerForKey:@"ufc36_fxaa"];
+ g_msaa=(int)[d integerForKey:@"ufc36_msaa"]; g_letterbox=(int)[d integerForKey:@"ufc36_letterbox"];
+ g_safeArea=(int)[d integerForKey:@"ufc36_safe"]; g_dither=(int)[d integerForKey:@"ufc36_dither"];
+ g_mute=(int)[d integerForKey:@"ufc36_mute"]; g_rumble=(int)[d integerForKey:@"ufc36_rumble"];
+ g_fpsCounter=(int)[d integerForKey:@"ufc36_fpscounter"]; g_thai=(int)[d integerForKey:@"ufc36_thai"];
+ g_asyncShader=(int)[d integerForKey:@"ufc36_async"]; g_storeShaders=(int)[d integerForKey:@"ufc36_store"];
+ g_skipIncomplete=(int)[d integerForKey:@"ufc36_skip"]; g_depthConvert=(int)[d integerForKey:@"ufc36_depth"];
+ if(g_fps<20||g_fps>60)g_fps=60; if(g_res<448||g_res>720)g_res=512;
+ if(g_safeArea<60||g_safeArea>100)g_safeArea=100;}
+static void SaveSettings(void){
+ NSUserDefaults*d=NSUserDefaults.standardUserDefaults;
+ [d setBool:YES forKey:@"ufc36_saved"];
+ [d setInteger:g_fps forKey:@"ufc36_fps"];[d setInteger:g_res forKey:@"ufc36_res"];
+ [d setInteger:g_vsync forKey:@"ufc36_vsync"];[d setInteger:g_fxaa forKey:@"ufc36_fxaa"];
+ [d setInteger:g_msaa forKey:@"ufc36_msaa"];[d setInteger:g_letterbox forKey:@"ufc36_letterbox"];
+ [d setInteger:g_safeArea forKey:@"ufc36_safe"];[d setInteger:g_dither forKey:@"ufc36_dither"];
+ [d setInteger:g_mute forKey:@"ufc36_mute"];[d setInteger:g_rumble forKey:@"ufc36_rumble"];
+ [d setInteger:g_fpsCounter forKey:@"ufc36_fpscounter"];[d setInteger:g_thai forKey:@"ufc36_thai"];
+ [d setInteger:g_asyncShader forKey:@"ufc36_async"];[d setInteger:g_storeShaders forKey:@"ufc36_store"];
+ [d setInteger:g_skipIncomplete forKey:@"ufc36_skip"];[d setInteger:g_depthConvert forKey:@"ufc36_depth"];
+ [d synchronize];}
+static void SetEnvInt(const char*name,int v){
+ char buf[32]; snprintf(buf,sizeof(buf),"%d",v); setenv(name,buf,1);}
+// Single source of truth: menu state -> engine cvars via env.
+static void ApplySettingsEnv(void){
+ LoadSettings();
+ int w=(g_res*16/9)&~1; if(w<640)w=640;
+ int h=g_res<480?480:g_res; // video_mode_height range is 480..4095
+ // resolution preset parser accepts "WxH" or 480p/540p/720p... only;
+ // "512p" does NOT parse (build 35 bug), so send explicit dimensions.
+ char res[32]; snprintf(res,sizeof(res),"%dx%d",w,h);
+ setenv("REX_RESOLUTION",res,1);
+ SetEnvInt("REX_VIDEO_MODE_WIDTH",w);
+ SetEnvInt("REX_VIDEO_MODE_HEIGHT",h);
+ // Guest video-mode refresh rate (Hz). This paces guest vblank; it is
+ // not a hard host frame cap, and the menu says so.
+ SetEnvInt("REX_VIDEO_MODE_REFRESH_RATE",g_fps);
+ SetEnvInt("REX_VSYNC",g_vsync);
+ setenv("REX_SWAP_POST_EFFECT",g_fxaa==2?"fxaa_extreme":(g_fxaa==1?"fxaa":"none"),1);
+ SetEnvInt("REX_NATIVE_2X_MSAA",g_msaa);
+ SetEnvInt("REX_PRESENT_LETTERBOX",g_letterbox);
+ SetEnvInt("REX_PRESENT_SAFE_AREA_X",g_safeArea);
+ SetEnvInt("REX_PRESENT_SAFE_AREA_Y",g_safeArea);
+ SetEnvInt("REX_PRESENT_ALLOW_OVERSCAN_CUTOFF",g_safeArea<100?1:0);
+ SetEnvInt("REX_PRESENT_DITHER",g_dither);
+ setenv("REX_PRESENT_EFFECT","bilinear",1); // only effect in this build
+ SetEnvInt("REX_AUDIO_MUTE",g_mute);
+ SetEnvInt("REX_HID_RUMBLE_ENABLED",g_rumble);
+ SetEnvInt("REX_SHOW_FPS_COUNTER",g_fpsCounter);
+ SetEnvInt("REX_ASYNC_SHADER_COMPILATION",g_asyncShader);
+ SetEnvInt("REX_STORE_SHADERS",g_storeShaders);
+ SetEnvInt("REX_VULKAN_ASYNC_SKIP_INCOMPLETE_FRAMES",g_skipIncomplete);
+ SetEnvInt("REX_DEPTH_FLOAT24_CONVERT_IN_PIXEL_SHADER",g_depthConvert);
+ setenv("REX_GPU_BACKEND","vulkan",1);}
 static NSString* Docs(void){return [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory,NSUserDomainMask,YES) firstObject];}
 static NSString* FindISO(void){
  // Accept .iso AND .img (Jo's game file is rom.img); pick the largest
@@ -31,7 +97,7 @@ static void EnsureFolders(void){
  setenv("UFC3_LOG_DIR",logs.UTF8String,1);
  setenv("UFC3_USER_DIR",user.UTF8String,1);
  setenv("UFC3_MODS_DIR",mods.UTF8String,1);setenv("MODS_DIR",mods.UTF8String,1);
- // Build 35 anti-stutter, set at launch (before any engine thread starts):
+ // Build 36 settings + anti-stutter, set at launch (before any engine thread starts):
  // persistent shader cache in Documents, async shader compile, vsync off
  // (frame limit still paces), MoltenVK fast paths, quiet MoltenVK logging.
  setenv("UFC3_CACHE_DIR",cache.UTF8String,1);
@@ -44,8 +110,7 @@ static void EnsureFolders(void){
  setenv("REX_MODS_ROOT",mods.UTF8String,1);
  setenv("REX_GPU_BACKEND","vulkan",1);
  setenv("XDG_CACHE_HOME",cache.UTF8String,1);
- setenv("REX_VSYNC","0",1);
- setenv("REX_ASYNC_SHADER_COMPILATION","1",1);
+ ApplySettingsEnv();
  setenv("MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS","0",1);
  setenv("MVK_CONFIG_PREFILL_METAL_COMMAND_BUFFERS","1",1);
  setenv("MVK_CONFIG_FAST_MATH_ENABLED","1",1);
@@ -56,7 +121,7 @@ static void EnsureFolders(void){
  NSString*iso=FindISO();
  unsigned long long isoSize=0;
  if(iso)isoSize=[fm attributesOfItemAtPath:[Docs() stringByAppendingPathComponent:iso] error:nil].fileSize;
- NSString*line=[NSString stringWithFormat:@"[%@] UFC 3 build 35 launch | device=%@ iOS=%@ | iso=%@ (%llu bytes) | docs=%@\n",
+ NSString*line=[NSString stringWithFormat:@"[%@] UFC 3 build 36 launch | device=%@ iOS=%@ | iso=%@ (%llu bytes) | docs=%@\n",
   [df stringFromDate:NSDate.date],UIDevice.currentDevice.model,
   UIDevice.currentDevice.systemVersion,iso?:@"(none)",isoSize,Docs()];
  NSString*logPath=[logs stringByAppendingPathComponent:@"launch.log"];
@@ -313,13 +378,15 @@ static BOOL OverlayMods(NSString*modsIn,NSString*assets){
  b.backgroundColor=Track();b.layer.cornerRadius=12;
  b.translatesAutoresizingMaskIntoConstraints=NO;return b;}
 -(UIStackView*)segment:(NSArray<NSString*>*)items tags:(NSArray<NSNumber*>*)tags width:(CGFloat)w selected:(NSInteger)sel{
+ return [self segment:items tags:tags width:w selected:sel key:nil];}
+-(UIStackView*)segment:(NSArray<NSString*>*)items tags:(NSArray<NSNumber*>*)tags width:(CGFloat)w selected:(NSInteger)sel key:(NSString*)key{
  UIStackView*s=[UIStackView new];s.axis=UILayoutConstraintAxisHorizontal;
  s.distribution=UIStackViewDistributionFillEqually;s.spacing=2;
  s.backgroundColor=C(.16,.09,.11,1);s.layer.cornerRadius=16;
  s.translatesAutoresizingMaskIntoConstraints=NO;
  for(NSUInteger i=0;i<items.count;i++){
   UIButton*b=[self btn:items[i] s:13];
-  b.tag=tags?tags[i].intValue:0;b.layer.cornerRadius=14;
+  b.tag=tags?tags[i].intValue:0;b.layer.cornerRadius=14;b.accessibilityIdentifier=key;
   b.backgroundColor=((NSInteger)i==sel)?Accent():UIColor.clearColor;
   [b setTitleColor:((NSInteger)i==sel)?UIColor.whiteColor:UIColor.whiteColor forState:UIControlStateNormal];
   [b addTarget:self action:@selector(segTap:) forControlEvents:UIControlEventTouchUpInside];
@@ -334,16 +401,38 @@ static BOOL OverlayMods(NSString*modsIn,NSString*assets){
 -(void)segTap:(UIButton*)b{
  for(UIView*x in b.superview.subviews)if([x isKindOfClass:UIButton.class])[self paintSeg:(UIButton*)x on:NO];
  [self paintSeg:b on:YES];
- if([self.fpsBtns containsObject:b])g_fps=(int)b.tag;
- if([self.resBtns containsObject:b])g_res=(int)b.tag;}
+ NSString*k=b.accessibilityIdentifier; int v=(int)b.tag;
+ if([self.fpsBtns containsObject:b])g_fps=v;
+ else if([self.resBtns containsObject:b])g_res=v;
+ else if([k isEqualToString:@"fxaa"])g_fxaa=v;
+ else if([k isEqualToString:@"letterbox"])g_letterbox=v;
+ else if([k isEqualToString:@"safe"])g_safeArea=v;
+ else if([k isEqualToString:@"thai"])g_thai=v;
+ SaveSettings();}
+-(void)switchTap:(UISwitch*)sw{
+ NSString*k=sw.accessibilityIdentifier; int v=sw.on?1:0;
+ if([k isEqualToString:@"vsync"])g_vsync=v;
+ else if([k isEqualToString:@"msaa"])g_msaa=v;
+ else if([k isEqualToString:@"dither"])g_dither=v;
+ else if([k isEqualToString:@"mute"])g_mute=v;
+ else if([k isEqualToString:@"rumble"])g_rumble=v;
+ else if([k isEqualToString:@"fpscounter"])g_fpsCounter=v;
+ else if([k isEqualToString:@"async"])g_asyncShader=v;
+ else if([k isEqualToString:@"store"])g_storeShaders=v;
+ else if([k isEqualToString:@"skip"])g_skipIncomplete=v;
+ else if([k isEqualToString:@"depth"])g_depthConvert=v;
+ SaveSettings();}
 -(void)presetTap:(UIButton*)b{
  // tags encode fps*10000+res
- g_fps=(int)(b.tag/10000);g_res=(int)(b.tag%10000);[self refresh];}
+ g_fps=(int)(b.tag/10000);g_res=(int)(b.tag%10000);SaveSettings();[self refresh];}
 -(void)tabTap:(UIButton*)b{
  for(NSUInteger i=0;i<self.tabBtns.count;i++){
   [self paintSeg:self.tabBtns[i] on:(self.tabBtns[i]==b)];
   self.tabStacks[i].hidden=(self.tabBtns[i]!=b);}}
--(UISwitch*)sw:(BOOL)on{UISwitch*s=[UISwitch new];s.on=on;s.onTintColor=Accent();
+-(UISwitch*)sw:(BOOL)on{return [self sw:on key:nil];}
+-(UISwitch*)sw:(BOOL)on key:(NSString*)key{UISwitch*s=[UISwitch new];s.on=on;s.onTintColor=Accent();
+ s.accessibilityIdentifier=key;
+ [s addTarget:self action:@selector(switchTap:) forControlEvents:UIControlEventValueChanged];
  s.translatesAutoresizingMaskIntoConstraints=NO;return s;}
 -(UIView*)sliderCtl:(float)v{
  UIStackView*w=[UIStackView new];w.axis=UILayoutConstraintAxisHorizontal;w.spacing=10;
@@ -393,7 +482,7 @@ static BOOL OverlayMods(NSString*modsIn,NSString*assets){
   b.backgroundColor=on?C(.35,.08,.10,1):UIColor.clearColor;
   b.layer.borderColor=(on?Accent():C(.45,.25,.28,1)).CGColor;
   [b setTitleColor:on?Accent():UIColor.whiteColor forState:UIControlStateNormal];}}
--(void)viewDidLoad{[super viewDidLoad];EnsureFolders();
+-(void)viewDidLoad{[super viewDidLoad];LoadSettings();EnsureFolders();
  self.view.backgroundColor=C(.08,.05,.06,1);
  self.gradient=[CAGradientLayer layer];
  self.gradient.colors=@[(id)C(.18,.07,.09,1).CGColor,(id)C(.05,.03,.04,1).CGColor];
@@ -410,7 +499,7 @@ static BOOL OverlayMods(NSString*modsIn,NSString*assets){
  icon.layer.cornerRadius=12;icon.translatesAutoresizingMaskIntoConstraints=NO;
  UILabel*title=[self lab:@"UFC Undisputed 3" s:24 b:YES col:UIColor.whiteColor];
  title.adjustsFontSizeToFitWidth=YES;title.minimumScaleFactor=.7;
- UILabel*ver=[self lab:@"เวอร์ชัน 1.5 build 35" s:13 b:NO col:C(.82,.70,.72,1)];
+ UILabel*ver=[self lab:@"เวอร์ชัน 1.5 build 36" s:13 b:NO col:C(.82,.70,.72,1)];
  self.status=[self lab:@"" s:13 b:NO col:C(.90,.82,.84,1)];
  self.status.numberOfLines=2;self.status.lineBreakMode=NSLineBreakByTruncatingMiddle;
  UIButton*sel=[self btn:@"นำเข้า ISO" s:14];
@@ -480,7 +569,7 @@ static BOOL OverlayMods(NSString*modsIn,NSString*assets){
  tabs.backgroundColor=Track();tabs.layer.cornerRadius=18;
  tabs.translatesAutoresizingMaskIntoConstraints=NO;[self.view addSubview:tabs];
  self.tabBtns=[NSMutableArray array];
- for(NSString*t in @[@"ภาพ",@"สี",@"ปุ่มบนจอ",@"กล้องและจอย",@"เสียง",@"ทั่วไป",@"ขั้นสูง"]){
+ for(NSString*t in @[@"ภาพ",@"เสียงและจอย",@"ทั่วไป",@"ขั้นสูง"]){
   UIButton*b=[self btn:t s:14];b.layer.cornerRadius=16;b.backgroundColor=UIColor.clearColor;
   [b addTarget:self action:@selector(tabTap:) forControlEvents:UIControlEventTouchUpInside];
   [tabs addArrangedSubview:b];[self.tabBtns addObject:b];}
@@ -503,9 +592,9 @@ static BOOL OverlayMods(NSString*modsIn,NSString*assets){
   [scroll.topAnchor constraintEqualToAnchor:tabs.bottomAnchor constant:10],
   [scroll.bottomAnchor constraintEqualToAnchor:g.bottomAnchor constant:-12]]];
  // controls
- UIStackView*fps=[self segment:@[@"20",@"24",@"30",@"60"] tags:@[@20,@24,@30,@60] width:230 selected:3];
+ UIStackView*fps=[self segment:@[@"20",@"24",@"30",@"60"] tags:@[@20,@24,@30,@60] width:230 selected:(g_fps==20?0:(g_fps==24?1:(g_fps==30?2:3)))];
  self.fpsBtns=[NSMutableArray arrayWithArray:fps.arrangedSubviews];
- UIStackView*res=[self segment:@[@"448p",@"512p",@"576p",@"640p",@"720p"] tags:@[@448,@512,@576,@640,@720] width:330 selected:1];
+ UIStackView*res=[self segment:@[@"448p",@"512p",@"576p",@"640p",@"720p"] tags:@[@448,@512,@576,@640,@720] width:330 selected:(g_res==448?0:(g_res==512?1:(g_res==576?2:(g_res==640?3:4))))];
  self.resBtns=[NSMutableArray arrayWithArray:res.arrangedSubviews];
  self.modsValue=[self lab:@"" s:14 b:NO col:C(.90,.82,.84,1)];
  self.modsValue.textAlignment=NSTextAlignmentRight;
@@ -514,45 +603,24 @@ static BOOL OverlayMods(NSString*modsIn,NSString*assets){
  [save2 addTarget:self action:@selector(backupSave) forControlEvents:UIControlEventTouchUpInside];
  // tab row definitions: title, description, control
  NSArray*tabDefs=@[
-  @[@[@"เฟรมเรต",@"60 ลื่นกว่าแต่ร้อนเร็ว ถ้าเครื่องไม่ไหวจะกลับไป 30 เองชั่วคราว",fps],
+  @[@[@"เฟรมเรตเกม",@"ตั้งอัตรารีเฟรชของเครื่องเกมจำลอง 60 ลื่นกว่าแต่ร้อนเร็ว",fps],
     @[@"ความละเอียดฉาก",@"มีผลกับความลื่นมากที่สุด ยิ่งต่ำยิ่งลื่นและเย็น แต่ฉากเบลอขึ้น",res],
-    @[@"ลดความละเอียดเองตอนร้อน",@"เมื่อเฟรมตกเพราะเครื่องร้อน ฉากจะเบลอลงเล็กน้อยเพื่อให้ลื่น",[self sw:YES]],
-    @[@"ความละเอียดบนจอ",@"เกมวาดแล้วขยายเป็นขนาดนี้ก่อนขึ้นจอ สูงขึ้นขอบเนียนกว่า",[self segment:@[@"720p",@"900p",@"1080p",@"เต็มจอ"] tags:nil width:300 selected:0]],
-    @[@"วิธีขยายภาพ",@"Bicubic คมกว่าปกตินิดหน่อย MetalFX คมที่สุด",[self segment:@[@"ปกติ",@"Bicubic",@"MetalFX"] tags:nil width:260 selected:0]],
-    @[@"ความคม",@"เน้นขอบและรายละเอียด ช่วยได้มากเมื่อฉากต่ำกว่า 720p",[self sliderCtl:.4]],
-    @[@"ลดรอยหยัก",@"ขอบวัตถุเรียบขึ้น แต่ภาพนุ่มลงเล็กน้อย",[self segment:@[@"ปิด",@"FXAA",@"FXAA สูง"] tags:nil width:240 selected:0]],
-    @[@"พื้นผิวคมชัด",@"พื้นและกำแพงที่มองเฉียง ๆ จะไม่เบลอ 16x ชัดที่สุด",[self segment:@[@"ตามเกม",@"ปิด",@"4x",@"8x",@"16x"] tags:nil width:320 selected:0]],
-    @[@"ขนาดภาพบนจอ",@"ย่อภาพเกมให้เล็กลง เหลือขอบดำไว้อย่างนั้น ปุ่มอยู่ที่เดิม",[self segment:@[@"60%",@"70%",@"80%",@"90%",@"100%"] tags:nil width:340 selected:4]],
-    @[@"สัดส่วนภาพ",@"16:9 คือสัดส่วนจริงของเกม เต็มจอจะยืดภาพออกด้านข้าง",[self segment:@[@"16:9",@"ยืดเต็มจอ"] tags:nil width:180 selected:0]]],
-  @[@[@"ความสว่าง",@"ปรับแสงรวมของภาพเกม",[self sliderCtl:.5]],
-    @[@"ความเข้มสี",@"สีสดขึ้นหรือจางลง",[self sliderCtl:.5]],
-    @[@"คอนทราสต์",@"ความต่างระหว่างส่วนสว่างกับส่วนมืด",[self sliderCtl:.5]]],
-  @[@[@"แสดงปุ่ม",@"อัตโนมัติคือซ่อนเองเมื่อต่อจอยจริง",[self segment:@[@"ปิด",@"อัตโนมัติ",@"เปิดตลอด"] tags:nil width:270 selected:1]],
-    @[@"ความชัดของปุ่ม",@"จางลงแล้วบังภาพน้อยลง",[self sliderCtl:.42]],
-    @[@"ขนาดปุ่ม",@"",[self sliderCtl:1.0]],
-    @[@"จอยซ้ายลอย",@"แตะตรงไหนของจอซ้ายก็ได้ จอยจะมาอยู่ใต้นิ้ว",[self sw:NO]],
-    @[@"ดันสุดเพื่อวิ่งเร็ว",@"ลากจอยซ้ายเลยขอบวงออกไป เท่ากับกด L3",[self sw:NO]],
-    @[@"แตะ LT ค้างไว้เอง",@"แตะครั้งแรกเล็ง แตะอีกครั้งเลิกเล็ง ไม่ต้องกดค้าง",[self sw:NO]],
-    @[@"สั่นเบา ๆ เมื่อกดปุ่ม",@"ให้รู้ว่ากดโดนโดยไม่ต้องมอง",[self sw:NO]]],
-  @[@[@"ลากจอเพื่อหันกล้อง",@"ลากนิ้วบนที่ว่างด้านขวาของจอแทนจอยขวา",[self sw:NO]],
-    @[@"ความไวจอยขวาบนจอ",@"ลดลงถ้ากล้องหันเร็วเกินเล็งยาก",[self sliderCtl:1.0]],
-    @[@"เอียงเครื่องเพื่อเล็ง",@"หมุนเครื่องเล็กน้อยเพื่อเล็งละเอียด ตอนเล็งคือขณะกด LT บนจอ",[self segment:@[@"ปิด",@"ตอนเล็ง",@"ตลอด"] tags:nil width:220 selected:0]],
-    @[@"กลับแกนตั้ง",@"ดันขึ้นมองลง เฉพาะปุ่มบนจอ จอยจริงตั้งในเมนูของเกม",[self sw:NO]],
-    @[@"กลับแกนนอน",@"ดันซ้ายหันขวา เฉพาะปุ่มบนจอ",[self sw:NO]],
-    @[@"การสั่นของเกม",@"เกมสั่นตอนยิง ตก หรือโดนโจมตี",[self segment:@[@"ปิด",@"จอยจริง",@"จอยและ iPhone"] tags:nil width:300 selected:2]],
-    @[@"ระยะเผื่อจอยซ้าย",@"เพิ่มเมื่อจอยเก่าทำให้ตัวละครเดินเอง",[self sliderCtl:0]],
-    @[@"ระยะเผื่อจอยขวา",@"เพิ่มเมื่อกล้องไหลเอง",[self sliderCtl:0]]],
-  @[@[@"ระดับเสียงรวม",@"",[self sliderCtl:.8]],
-    @[@"เสียงพากย์",@"เสียงผู้บรรยายและนักสู้",[self sliderCtl:.8]],
-    @[@"เสียงเอฟเฟกต์",@"เสียงหมัด เสียงฝูงชน",[self sliderCtl:.8]]],
-  @[@[@"ภาษาเกม",@"เมนูเกมภาษาไทยเมื่อวางโฟลเดอร์ mods",[self segment:@[@"ไทย",@"English"] tags:nil width:170 selected:0]],
+    @[@"ซิงก์จอ",@"รอจอวาดเสร็จก่อนส่งเฟรมใหม่ ภาพไม่ฉีกแต่หน่วงขึ้นเล็กน้อย",[self sw:g_vsync key:@"vsync"]],
+    @[@"ลดรอยหยัก FXAA",@"ขอบวัตถุเรียบขึ้น แต่ภาพนุ่มลงเล็กน้อย",[self segment:@[@"ปิด",@"FXAA",@"FXAA สูง"] tags:@[@0,@1,@2] width:240 selected:g_fxaa key:@"fxaa"]],
+    @[@"ลดรอยหยัก MSAA 2x",@"ขอบในฉากเรียบขึ้นแบบดั้งเดิมของเครื่องเกม ปิดแล้วลื่นขึ้น",[self sw:g_msaa key:@"msaa"]],
+    @[@"สัดส่วนภาพ",@"16:9 คือสัดส่วนจริงของเกม เต็มจอจะยืดภาพออกด้านข้าง",[self segment:@[@"16:9",@"ยืดเต็มจอ"] tags:@[@1,@0] width:180 selected:(g_letterbox?0:1) key:@"letterbox"]],
+    @[@"ขอบภาพปลอดภัย",@"ต่ำกว่า 100% เกมยอมตัดขอบภาพทิ้งแทนแถบดำ",[self segment:@[@"80%",@"90%",@"100%"] tags:@[@80,@90,@100] width:220 selected:(g_safeArea<=80?0:(g_safeArea<=90?1:2)) key:@"safe"]],
+    @[@"เกลี่ยสีภาพ",@"ลดแถบสีเป็นชั้น ๆ ในฉากมืด",[self sw:g_dither key:@"dither"]],
+    @[@"แสดงตัวเลข FPS",@"โชว์เฟรมเรตจริงมุมจอตอนเล่น",[self sw:g_fpsCounter key:@"fpscounter"]]],
+  @[@[@"ปิดเสียงเกม",@"ปิดเสียงทั้งหมดจากตัวเกม",[self sw:g_mute key:@"mute"]],
+    @[@"สั่นจอยจริง",@"เกมสั่นจอยที่ต่ออยู่ตอนโดนโจมตีหรือล้ม",[self sw:g_rumble key:@"rumble"]]],
+  @[@[@"ภาษาเกม",@"ไทยใช้โฟลเดอร์ mods ทับไฟล์เกม English เล่นต้นฉบับ",[self segment:@[@"ไทย",@"English"] tags:@[@1,@0] width:170 selected:(g_thai?0:1) key:@"thai"]],
     @[@"โฟลเดอร์ม็อด",@"โฟลเดอร์ mods ในแอป",self.modsValue],
-    @[@"เซฟคลาวด์",@"สำรองไฟล์เซฟออกไปเก็บ",save2]],
-  @[@[@"เตรียมเอฟเฟกต์เบื้องหลัง",@"กระตุกน้อยลงเมื่อเข้าฉากใหม่",[self sw:YES]],
-    @[@"เตรียมเอฟเฟกต์เก่าตอนเปิดเกม",@"ฉากที่เคยเข้าจะลื่นตั้งแต่แรก",[self sw:YES]],
-    @[@"คำนวณผิวภาพละเอียด",@"หนักและร้อนขึ้น เปิดเฉพาะเมื่อผิวภาพมีจุดหรือลายแปลก",[self sw:NO]],
-    @[@"การรอ GPU",@"แบบใหม่ลื่นที่สุด ถ้าภาพผิดปกติหรือกะพริบให้ลองอีกสองแบบ",[self segment:@[@"ใหม่",@"แบบเดิม",@"กันกะพริบ"] tags:nil width:260 selected:0]],
-    @[@"ใช้ Vulkan แทน Metal",@"ช้ากว่ามาก ใช้เมื่อ Metal เปิดไม่ขึ้นเท่านั้น",[self sw:NO]]]];
+    @[@"สำรองเซฟ",@"แชร์ไฟล์เซฟออกไปเก็บ ไม่ใช่เซฟคลาวด์",save2]],
+  @[@[@"เตรียมเอฟเฟกต์เบื้องหลัง",@"กระตุกน้อยลงเมื่อเข้าฉากใหม่",[self sw:g_asyncShader key:@"async"]],
+    @[@"เก็บเอฟเฟกต์ไว้ใช้ซ้ำ",@"ฉากที่เคยเข้าจะลื่นตั้งแต่แรก เปิดเกมครั้งต่อไป",[self sw:g_storeShaders key:@"store"]],
+    @[@"ข้ามเฟรมเอฟเฟกต์ไม่ครบ",@"กันภาพกะพริบตอนเอฟเฟกต์ยังเตรียมไม่เสร็จ",[self sw:g_skipIncomplete key:@"skip"]],
+    @[@"คำนวณความลึกภาพละเอียด",@"เปิดเฉพาะเมื่อผิวภาพมีจุดหรือลายแปลก หนักขึ้นเล็กน้อย",[self sw:g_depthConvert key:@"depth"]]]];
  self.tabStacks=[NSMutableArray array];
  for(NSArray*rowsDef in tabDefs){
   UIStackView*rows=[UIStackView new];rows.axis=UILayoutConstraintAxisVertical;
@@ -651,15 +719,15 @@ static BOOL OverlayMods(NSString*modsIn,NSString*assets){
  dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
   NSString*err=nil;
   @try{
-   // Build 35: Thai overlay runs on EVERY Play (not only first install),
+   // Thai overlay runs on EVERY Play (not only first install),
    // so updating Documents/mods always takes effect on the next launch.
    NSString*mods=[Docs() stringByAppendingPathComponent:@"mods"];
    [fm createDirectoryAtPath:mods withIntermediateDirectories:YES attributes:nil error:nil];
-   BOOL modsPresent=[fm contentsOfDirectoryAtPath:mods error:nil].count>0;
+   BOOL modsPresent=g_thai&&[fm contentsOfDirectoryAtPath:mods error:nil].count>0;
    if(modsPresent){
     if(!OverlayMods(mods,assets))
      LogLine(@"play: WARNING mods overlay incomplete, Thai may not show (see mods: lines above)");}
-   else LogLine(@"play: mods folder empty, playing without Thai mod");
+   else LogLine(g_thai?@"play: mods folder empty, playing without Thai mod":@"play: language=English, Thai overlay skipped");
    NSString*escaped=[[assets stringByReplacingOccurrencesOfString:@"\\" withString:@"\\\\"]
     stringByReplacingOccurrencesOfString:@"\"" withString:@"\\\""];
    NSString*escUser=[[ [Docs() stringByAppendingPathComponent:@"user"]
@@ -673,9 +741,16 @@ static BOOL OverlayMods(NSString*modsIn,NSString*assets){
    // Engine reads Documents/ufc3.toml (GetAppRootFolder=Documents on iOS,
    // name "ufc3"). user_data_root/cache_path MUST be here or in env:
    // otherwise OnConfigurePaths falls back to the read-only app bundle.
+   int vw=(g_res*16/9)&~1; if(vw<640)vw=640; int vh=g_res<480?480:g_res;
    NSString*toml=[NSString stringWithFormat:
-    @"game_data_root = \"%@\"\nuser_data_root = \"%@\"\ncache_path = \"%@\"\nmods_root = \"%@\"\ngpu_backend = \"vulkan\"\n",
-    escaped,escUser,escCache,escMods];
+    @"game_data_root = \"%@\"\nuser_data_root = \"%@\"\ncache_path = \"%@\"\nmods_root = \"%@\"\ngpu_backend = \"vulkan\"\nresolution = \"%dx%d\"\nvideo_mode_width = %d\nvideo_mode_height = %d\nvideo_mode_refresh_rate = %d.0\nvsync = %s\nswap_post_effect = \"%s\"\nnative_2x_msaa = %s\npresent_letterbox = %s\npresent_safe_area_x = %d\npresent_safe_area_y = %d\npresent_allow_overscan_cutoff = %s\npresent_dither = %s\naudio_mute = %s\nhid_rumble_enabled = %s\nshow_fps_counter = %s\nasync_shader_compilation = %s\nstore_shaders = %s\nvulkan_async_skip_incomplete_frames = %s\ndepth_float24_convert_in_pixel_shader = %s\n",
+    escaped,escUser,escCache,escMods,vw,vh,vw,vh,g_fps,
+    g_vsync?"true":"false",g_fxaa==2?"fxaa_extreme":(g_fxaa==1?"fxaa":"none"),
+    g_msaa?"true":"false",g_letterbox?"true":"false",g_safeArea,g_safeArea,
+    g_safeArea<100?"true":"false",g_dither?"true":"false",g_mute?"true":"false",
+    g_rumble?"true":"false",g_fpsCounter?"true":"false",g_asyncShader?"true":"false",
+    g_storeShaders?"true":"false",g_skipIncomplete?"true":"false",
+    g_depthConvert?"true":"false"];
    NSError*werr=nil;
    NSString*tomlPath=[Docs() stringByAppendingPathComponent:@"ufc3.toml"];
    if(![toml writeToFile:tomlPath atomically:YES encoding:NSUTF8StringEncoding error:&werr])
@@ -710,26 +785,19 @@ static BOOL OverlayMods(NSString*modsIn,NSString*assets){
     initWithInterfaceOrientations:UIInterfaceOrientationMaskLandscape] errorHandler:nil];}
  [UIViewController attemptRotationToDeviceOrientation];
  g_win.hidden=YES;ModsInfo();
- // NOTE: there is no frame-limit cvar in this SDK (REX_GPU_FRAME_LIMIT
- // was a no-op); fps/resolution are logged only until wired for real.
- // resolution cvar takes presets like "720p"; map our res height to it.
- setenv("REX_RESOLUTION",[[NSString stringWithFormat:@"%dp",g_res] UTF8String],1);
- // Build 35 anti-stutter (also set at launch in EnsureFolders): persistent shader/pipeline cache in Documents
- // (survives relaunch, so shaders compile once), async shader compile,
- // vsync off (frame limit above still paces), MoltenVK fast paths.
+ // Build 36: all menu settings -> real cvars via env (see ApplySettingsEnv).
+ ApplySettingsEnv();
  NSString*cache=[Docs() stringByAppendingPathComponent:@"cache"];
  [[NSFileManager defaultManager]createDirectoryAtPath:cache withIntermediateDirectories:YES attributes:nil error:nil];
  setenv("UFC3_CACHE_DIR",cache.UTF8String,1);
  setenv("REX_CACHE_PATH",cache.UTF8String,1);
  setenv("XDG_CACHE_HOME",cache.UTF8String,1);
- setenv("REX_VSYNC","0",1);
- setenv("REX_ASYNC_SHADER_COMPILATION","1",1);
  setenv("MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS","0",1);
  setenv("MVK_CONFIG_PREFILL_METAL_COMMAND_BUFFERS","1",1);
  setenv("MVK_CONFIG_FAST_MATH_ENABLED","1",1);
  setenv("MVK_CONFIG_RESUME_LOST_DEVICE","1",1);
  setenv("MVK_CONFIG_LOG_LEVEL","0",1);
- LogLine([NSString stringWithFormat:@"play: env set fps=%d res=%d, signalling engine start",g_fps,g_res]);
+ LogLine([NSString stringWithFormat:@"play: env set fps=%d res=%d vsync=%d fxaa=%d msaa=%d letterbox=%d safe=%d mute=%d rumble=%d thai=%d, signalling engine start",g_fps,g_res,g_vsync,g_fxaa,g_msaa,g_letterbox,g_safeArea,g_mute,g_rumble,g_thai]);
  [self dismissViewControllerAnimated:NO completion:nil];
  g_done=YES;if(g_sem)dispatch_semaphore_signal(g_sem);}
 @end
