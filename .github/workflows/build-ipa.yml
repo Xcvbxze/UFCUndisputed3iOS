@@ -5,20 +5,38 @@ on:
   push:
     branches: [main]
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build-ipa:
     runs-on: macos-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+      - name: Cache upstream clones
+        uses: actions/cache@v4
+        with:
+          path: |
+            ufc3rex-ios
+            rexglue-sdk
+          key: upstream-${{ runner.os }}-v1
       - name: Clone native iOS port (Stromxx180/ufc3rex-ios)
-        run: git clone --depth 1 https://github.com/Stromxx180/ufc3rex-ios.git ufc3rex-ios
+        run: |
+          test -d ufc3rex-ios/.git || git clone --depth 1 https://github.com/Stromxx180/ufc3rex-ios.git ufc3rex-ios
+          git -C ufc3rex-ios checkout -- .
 
       - name: Install tools
         run: brew install cmake ninja
 
       - name: Clone ReXGlue iOS SDK
         run: |
-          git clone --recursive https://github.com/vrcnx/rexglue-skate3-ios.git rexglue-sdk
+          test -d rexglue-sdk/.git || git clone --recursive https://github.com/vrcnx/rexglue-skate3-ios.git rexglue-sdk
+          git -C rexglue-sdk checkout -- .
           sed -i '' 's/STREQUAL "Clang"/MATCHES "Clang"/g' rexglue-sdk/CMakeLists.txt
 
       - name: Configure & Build UFC3 for iOS 16
@@ -29,6 +47,7 @@ jobs:
           cp ../launcher_ios.mm src/launcher_ios.mm
           sed -i '' 's|src/main.cpp|src/main.cpp src/launcher_ios.mm|' CMakeLists.txt
           python3 -c 'p="../rexglue-sdk/src/ui/windowed_app_main_sdl.cpp"; s=open(p).read(); s=s.replace("static int RexSDLMain(int argc, char** argv);", "extern \"C\" void ufc_launcher_wait(void);\nstatic int RexSDLMain(int argc, char** argv);",1); s=s.replace("started = true;","started = true; ufc_launcher_wait();",1); open(p,"w").write(s)'
+          rm -rf build-ios Payload UFCUndisputed3-unsigned.ipa Assets.xcassets
           cmake -S . -B build-ios -G Xcode \
             -DCMAKE_SYSTEM_NAME=iOS \
             -DCMAKE_OSX_ARCHITECTURES=arm64 \
@@ -65,7 +84,7 @@ jobs:
           EOF
           xcrun actool Assets.xcassets --compile Payload/ufc3.app --platform iphoneos --minimum-deployment-target 16.0 --app-icon AppIcon --output-partial-info-plist /tmp/actool-info.plist --errors --warnings --notices || echo "actool failed, will fall back to PNG icons"
           ls -la Payload/ufc3.app/Assets.car || echo "no Assets.car, PNG icon fallback"
-          python3 -c 'import plistlib; p="Payload/ufc3.app/Info.plist"; d=plistlib.load(open(p,"rb")); d.update({"CFBundleIdentifier":"com.ufc3rex.ios","CFBundleDisplayName":"UFC 3","CFBundleName":"UFC 3","CFBundleShortVersionString":"1.5","CFBundleVersion":"29","MinimumOSVersion":"16.0","UIDeviceFamily":[1,2],"UIStatusBarHidden":True,"UIViewControllerBasedStatusBarAppearance":False,"UIRequiresFullScreen":True,"UILaunchStoryboardName":"LaunchScreen","UIFileSharingEnabled":True,"LSSupportsOpeningDocumentsInPlace":True,"UISupportedInterfaceOrientations":["UIInterfaceOrientationLandscapeLeft","UIInterfaceOrientationLandscapeRight"],"UISupportedInterfaceOrientations~ipad":["UIInterfaceOrientationLandscapeLeft","UIInterfaceOrientationLandscapeRight"],"CFBundleIcons":{"CFBundlePrimaryIcon":{"CFBundleIconFiles":["AppIcon60x60@2x.png","AppIcon60x60@3x.png","AppIcon60x60"]}},"CFBundleIcons~ipad":{"CFBundlePrimaryIcon":{"CFBundleIconFiles":["AppIcon76x76@2x~ipad.png","AppIcon60x60@2x.png","AppIcon76x76","AppIcon60x60"]}}}); plistlib.dump(d,open(p,"wb")); print(plistlib.load(open(p,"rb")))'
+          python3 -c 'import plistlib; p="Payload/ufc3.app/Info.plist"; d=plistlib.load(open(p,"rb")); d.update({"CFBundleIdentifier":"com.ufc3rex.ios","CFBundleDisplayName":"UFC 3","CFBundleName":"UFC 3","CFBundleShortVersionString":"1.5","CFBundleVersion":"30","MinimumOSVersion":"16.0","UIDeviceFamily":[1,2],"UIStatusBarHidden":True,"UIViewControllerBasedStatusBarAppearance":False,"UIRequiresFullScreen":True,"UILaunchStoryboardName":"LaunchScreen","UIFileSharingEnabled":True,"LSSupportsOpeningDocumentsInPlace":True,"UISupportedInterfaceOrientations":["UIInterfaceOrientationLandscapeLeft","UIInterfaceOrientationLandscapeRight"],"UISupportedInterfaceOrientations~ipad":["UIInterfaceOrientationLandscapeLeft","UIInterfaceOrientationLandscapeRight"],"CFBundleIcons":{"CFBundlePrimaryIcon":{"CFBundleIconFiles":["AppIcon60x60@2x.png","AppIcon60x60@3x.png","AppIcon60x60"]}},"CFBundleIcons~ipad":{"CFBundlePrimaryIcon":{"CFBundleIconFiles":["AppIcon76x76@2x~ipad.png","AppIcon60x60@2x.png","AppIcon76x76","AppIcon60x60"]}}}); plistlib.dump(d,open(p,"wb")); print(plistlib.load(open(p,"rb")))'
           otool -L Payload/ufc3.app/ufc3
           ls -la Payload/ufc3.app/
           cat > LaunchScreen.storyboard <<'EOF'
