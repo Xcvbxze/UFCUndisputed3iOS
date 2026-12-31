@@ -44,6 +44,121 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Build 34 fix: only this workflow file was pushed, metal-own/ was
+      # missing in the repo -> CMake "source directory does not exist".
+      # Embed our own clean-room scaffold (base64 tar.gz, ~5 KB) so a
+      # single-file push is self-contained. Repo copy wins if present.
+      - name: "Stage 0: materialize metal-own scaffold if missing"
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p newbase-logs
+          if [ -f metal-own/CMakeLists.txt ]; then
+            echo "metal-own present in repo, using it"
+          else
+            echo "metal-own missing in repo, extracting embedded scaffold"
+            tr -d '[:space:]' <<'B64EOF' | base64 -D > /tmp/metal-own.tgz
+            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
+          B64EOF
+            tar -xzf /tmp/metal-own.tgz
+          fi
+          test -f metal-own/CMakeLists.txt
+          test -f metal-own/pins.txt
+          find metal-own -type f | sort | tee newbase-logs/metal-own-files.log
+
       - name: Cache pinned official ReXGlue SDK clone
         uses: actions/cache@v4
         with:
@@ -53,6 +168,7 @@ jobs:
       - name: Install build tools if missing
         shell: bash
         run: |
+          set -euo pipefail
           command -v cmake >/dev/null || brew install cmake
           command -v ninja >/dev/null || brew install ninja
           cmake --version | head -1
@@ -64,6 +180,7 @@ jobs:
       - name: "Stage 1: host tests (PM4 + driver selection)"
         shell: bash
         run: |
+          set -euo pipefail
           cmake -S metal-own -B build-host -DCMAKE_BUILD_TYPE=Release \
             2>&1 | tee newbase-logs/host-configure.log
           cmake --build build-host --parallel 4 \
@@ -75,6 +192,7 @@ jobs:
       - name: "Stage 2: compile own Metal scaffold for iOS arm64"
         shell: bash
         run: |
+          set -euo pipefail
           cmake -S metal-own -B build-ios -G Ninja \
             -DCMAKE_SYSTEM_NAME=iOS \
             -DCMAKE_OSX_SYSROOT=iphoneos \
@@ -91,6 +209,7 @@ jobs:
       - name: "Stage 3: clone pinned official ReXGlue SDK + header gate"
         shell: bash
         run: |
+          set -euo pipefail
           read -r _name sdk_url sdk_ref < <(grep -v '^#' metal-own/pins.txt | head -1)
           echo "SDK: $sdk_url @ $sdk_ref" | tee newbase-logs/sdk-pin.log
           if [ ! -d rexglue-sdk-official/.git ]; then
@@ -115,6 +234,7 @@ jobs:
         id: sdk
         shell: bash
         run: |
+          set -uo pipefail
           if cmake -S rexglue-sdk-official -B build-sdk-ios -G Ninja \
                -DCMAKE_SYSTEM_NAME=iOS \
                -DCMAKE_OSX_SYSROOT=iphoneos \
@@ -135,6 +255,7 @@ jobs:
         if: steps.sdk.outputs.configure == 'PASS'
         shell: bash
         run: |
+          set -euo pipefail
           cmake --build build-sdk-ios --parallel 4 \
             2>&1 | tee newbase-logs/sdk-ios-build.log
 
@@ -143,6 +264,7 @@ jobs:
         id: locate
         shell: bash
         run: |
+          set -euo pipefail
           app=$(find build-sdk-ios build-ios -name '*.app' -type d \
                   -print -quit 2>/dev/null || true)
           echo "app=$app" | tee newbase-logs/locate-app.log
@@ -160,6 +282,7 @@ jobs:
           BUILD_NUMBER: ${{ inputs.build_number }}
           GPU_DEFAULT: ${{ inputs.gpu }}
         run: |
+          set -euo pipefail
           rm -rf Payload UFC3-newbase.ipa
           mkdir -p Payload
           cp -r "${{ steps.locate.outputs.app_path }}" Payload/ufc3.app
@@ -236,6 +359,7 @@ jobs:
         if: always()
         shell: bash
         run: |
+          set -euo pipefail
           sdkcfg=$(cat newbase-logs/sdk-ios-configure-result.txt \
                      2>/dev/null || echo NOT-RUN)
           {
