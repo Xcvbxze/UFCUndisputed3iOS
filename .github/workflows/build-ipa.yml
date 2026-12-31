@@ -1,0 +1,105 @@
+name: Build UFC Undisputed 3 IPA (native port)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  build-ipa:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Clone native iOS port (Stromxx180/ufc3rex-ios)
+        run: git clone --depth 1 https://github.com/Stromxx180/ufc3rex-ios.git ufc3rex-ios
+
+      - name: Install tools
+        run: brew install cmake ninja
+
+      - name: Clone ReXGlue iOS SDK
+        run: |
+          git clone --recursive https://github.com/vrcnx/rexglue-skate3-ios.git rexglue-sdk
+          sed -i '' 's/STREQUAL "Clang"/MATCHES "Clang"/g' rexglue-sdk/CMakeLists.txt
+
+      - name: Configure & Build UFC3 for iOS 16
+        working-directory: ufc3rex-ios
+        run: |
+          sed -i '' 's|$<TARGET_FILE:rex::rexglue>|/usr/bin/true|g' generated/rexglue.cmake
+          python3 -c 'import re; p="generated/default/ufc3_init.cpp"; s=open(p).read(); s=re.sub(r"\s*\.codegen_flags\s*=\s*\{[^}]*\},?", "", s); open(p,"w").write(s)'
+          cp ../launcher_ios.mm src/launcher_ios.mm
+          sed -i '' 's|src/main.cpp|src/main.cpp src/launcher_ios.mm|' CMakeLists.txt
+          python3 -c 'p="../rexglue-sdk/src/ui/windowed_app_main_sdl.cpp"; s=open(p).read(); s=s.replace("static int RexSDLMain(int argc, char** argv);", "extern \"C\" void ufc_launcher_wait(void);\nstatic int RexSDLMain(int argc, char** argv);",1); s=s.replace("started = true;","started = true; ufc_launcher_wait();",1); open(p,"w").write(s)'
+          cmake -S . -B build-ios -G Xcode \
+            -DCMAKE_SYSTEM_NAME=iOS \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=16.0 \
+            -DREXSDK_DIR="$PWD/../rexglue-sdk" \
+            -DREXGLUE_USE_VULKAN=ON \
+            -DUFC3_NATIVE_RENDERER=OFF \
+            -DTRACY_STATIC=ON \
+            -DTRACY_ENABLE=OFF \
+            -DBUILD_SHARED_LIBS=OFF \
+            -DCMAKE_XCODE_ATTRIBUTE_GCC_OPTIMIZATION_LEVEL=3 \
+            -DCMAKE_XCODE_ATTRIBUTE_COMPILER_INDEX_STORE_ENABLE=NO
+          cmake --build build-ios --config Release -- CODE_SIGNING_ALLOWED=NO -jobs 4
+
+      - name: Package unsigned IPA
+        working-directory: ufc3rex-ios
+        run: |
+          mkdir -p Payload
+          cp -r build-ios/Release-iphoneos/ufc3.app Payload/
+          find build-ios ../rexglue-sdk -name "*.dylib" -exec cp -L {} Payload/ufc3.app/ \; || true
+          ls -la Payload/ufc3.app/
+          for f in ../*.b64; do base64 -D -i "$f" -o "Payload/ufc3.app/$(basename "$f" .b64)"; done
+          ls -la Payload/ufc3.app/
+          # Build Assets.car so CFBundleIconName=AppIcon resolves (otherwise iOS shows white grid placeholder)
+          mkdir -p Assets.xcassets/AppIcon.appiconset
+          cp Payload/ufc3.app/AppIcon60x60@2x.png Assets.xcassets/AppIcon.appiconset/
+          cp Payload/ufc3.app/AppIcon60x60@3x.png Assets.xcassets/AppIcon.appiconset/
+          cp "Payload/ufc3.app/AppIcon76x76@2x~ipad.png" Assets.xcassets/AppIcon.appiconset/
+          sips -s format png -c 420 420 Payload/ufc3.app/cover.jpg --out /tmp/icon-square.png
+          sips -z 1024 1024 /tmp/icon-square.png --out Assets.xcassets/AppIcon.appiconset/AppIcon1024.png
+          sips -z 167 167 Assets.xcassets/AppIcon.appiconset/AppIcon1024.png --out "Assets.xcassets/AppIcon.appiconset/AppIcon83.5x83.5@2x~ipad.png"
+          cat > Assets.xcassets/AppIcon.appiconset/Contents.json <<'EOF'
+          {"images":[{"filename":"AppIcon60x60@2x.png","idiom":"iphone","scale":"2x","size":"60x60"},{"filename":"AppIcon60x60@3x.png","idiom":"iphone","scale":"3x","size":"60x60"},{"filename":"AppIcon76x76@2x~ipad.png","idiom":"ipad","scale":"2x","size":"76x76"},{"filename":"AppIcon83.5x83.5@2x~ipad.png","idiom":"ipad","scale":"2x","size":"83.5x83.5"},{"filename":"AppIcon1024.png","idiom":"ios-marketing","scale":"1x","size":"1024x1024"}],"info":{"author":"xcode","version":1}}
+          EOF
+          xcrun actool Assets.xcassets --compile Payload/ufc3.app --platform iphoneos --minimum-deployment-target 16.0 --app-icon AppIcon --output-partial-info-plist /tmp/actool-info.plist --errors --warnings --notices || echo "actool failed, will fall back to PNG icons"
+          ls -la Payload/ufc3.app/Assets.car || echo "no Assets.car, PNG icon fallback"
+          python3 -c 'import plistlib; p="Payload/ufc3.app/Info.plist"; d=plistlib.load(open(p,"rb")); d.update({"CFBundleIdentifier":"com.ufc3rex.ios","CFBundleDisplayName":"UFC 3","CFBundleName":"UFC 3","CFBundleShortVersionString":"1.5","CFBundleVersion":"28","MinimumOSVersion":"16.0","UIDeviceFamily":[1,2],"UIStatusBarHidden":True,"UIViewControllerBasedStatusBarAppearance":False,"UIRequiresFullScreen":True,"UILaunchStoryboardName":"LaunchScreen","UIFileSharingEnabled":True,"LSSupportsOpeningDocumentsInPlace":True,"UISupportedInterfaceOrientations":["UIInterfaceOrientationLandscapeLeft","UIInterfaceOrientationLandscapeRight"],"UISupportedInterfaceOrientations~ipad":["UIInterfaceOrientationLandscapeLeft","UIInterfaceOrientationLandscapeRight"],"CFBundleIcons":{"CFBundlePrimaryIcon":{"CFBundleIconFiles":["AppIcon60x60@2x.png","AppIcon60x60@3x.png","AppIcon60x60"]}},"CFBundleIcons~ipad":{"CFBundlePrimaryIcon":{"CFBundleIconFiles":["AppIcon76x76@2x~ipad.png","AppIcon60x60@2x.png","AppIcon76x76","AppIcon60x60"]}}}); plistlib.dump(d,open(p,"wb")); print(plistlib.load(open(p,"rb")))'
+          otool -L Payload/ufc3.app/ufc3
+          ls -la Payload/ufc3.app/
+          cat > LaunchScreen.storyboard <<'EOF'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <document type="com.apple.InterfaceBuilder3.CocoaTouch.Storyboard.XIB" version="3.0" toolsVersion="22155" targetRuntime="iOS.CocoaTouch" propertyAccessControl="none" useAutolayout="YES" launchScreen="YES" useTraitCollections="YES" useSafeAreas="YES" colorMatched="YES" initialViewController="01J-lp-oVM">
+              <device id="retina6_12" orientation="landscape" appearance="light"/>
+              <dependencies>
+                  <plugIn identifier="com.apple.InterfaceBuilder.IBCocoaTouchPlugin" version="21678"/>
+              </dependencies>
+              <scenes>
+                  <scene sceneID="EHf-IW-A2E">
+                      <objects>
+                          <viewController id="01J-lp-oVM" sceneMemberID="viewController">
+                              <view key="view" contentMode="scaleToFill" id="Ze5-6b-2t3">
+                                  <rect key="frame" x="0.0" y="0.0" width="852" height="393"/>
+                                  <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                                  <viewLayoutGuide key="safeArea" id="6Tk-OE-BBY"/>
+                                  <color key="backgroundColor" red="0.05" green="0.05" blue="0.06" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+                              </view>
+                          </viewController>
+                          <placeholder placeholderIdentifier="IBFirstResponder" id="iYj-Kq-Ea1" userLabel="First Responder" sceneMemberID="firstResponder"/>
+                      </objects>
+                      <point key="canvasLocation" x="53" y="375"/>
+                  </scene>
+              </scenes>
+          </document>
+          EOF
+          xcrun ibtool --compile Payload/ufc3.app/LaunchScreen.storyboardc LaunchScreen.storyboard
+          ls -la Payload/ufc3.app/
+          zip -r UFCUndisputed3-unsigned.ipa Payload
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: UFCUndisputed3-iOS-IPA
+          path: ufc3rex-ios/UFCUndisputed3-unsigned.ipa
+          if-no-files-found: error
