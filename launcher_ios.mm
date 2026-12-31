@@ -21,7 +21,7 @@ static void EnsureFolders(void){
  NSString*iso=FindISO();
  unsigned long long isoSize=0;
  if(iso)isoSize=[fm attributesOfItemAtPath:[Docs() stringByAppendingPathComponent:iso] error:nil].fileSize;
- NSString*line=[NSString stringWithFormat:@"[%@] UFC 3 build 29 launch | device=%@ iOS=%@ | iso=%@ (%llu bytes) | docs=%@\n",
+ NSString*line=[NSString stringWithFormat:@"[%@] UFC 3 build 30 launch | device=%@ iOS=%@ | iso=%@ (%llu bytes) | docs=%@\n",
   [df stringFromDate:NSDate.date],UIDevice.currentDevice.model,
   UIDevice.currentDevice.systemVersion,iso?:@"(none)",isoSize,Docs()];
  NSString*logPath=[logs stringByAppendingPathComponent:@"launch.log"];
@@ -350,7 +350,7 @@ static BOOL OverlayMods(NSString*mods,NSString*assets){
  icon.layer.cornerRadius=12;icon.translatesAutoresizingMaskIntoConstraints=NO;
  UILabel*title=[self lab:@"UFC Undisputed 3" s:24 b:YES col:UIColor.whiteColor];
  title.adjustsFontSizeToFitWidth=YES;title.minimumScaleFactor=.7;
- UILabel*ver=[self lab:@"เวอร์ชัน 1.5 build 29" s:13 b:NO col:C(.82,.70,.72,1)];
+ UILabel*ver=[self lab:@"เวอร์ชัน 1.5 build 30" s:13 b:NO col:C(.82,.70,.72,1)];
  self.status=[self lab:@"" s:13 b:NO col:C(.90,.82,.84,1)];
  self.status.numberOfLines=2;self.status.lineBreakMode=NSLineBreakByTruncatingMiddle;
  UIButton*sel=[self btn:@"นำเข้า ISO" s:14];
