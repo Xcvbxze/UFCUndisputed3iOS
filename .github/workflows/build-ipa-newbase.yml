@@ -1,0 +1,263 @@
+# UFC3 new-base IPA build (official ReXGlue SDK + own clean-room Metal)
+#
+# Goal: replace the old vrcnx-fork base (no driver slot, Build 33) with the
+# official ReXGlue SDK (BSD-3, pinned in metal-own/pins.txt) + our own
+# metal-own driver, then package an unsigned IPA the same proven way as
+# Build 33 (classic PNG cover icons, no Assets.car, com.jojo.ufc3).
+#
+# HONEST STATE: this workflow is READY but the new base does not yet
+# produce a .app. Stages 1-3 are hard gates; stage 4 probes SDK iOS
+# configure/build; stage 5 packages ONLY if a real .app was produced,
+# otherwise the job fails loudly with logs. A green run therefore means
+# a real IPA artifact exists. No fake/empty IPA is ever uploaded.
+# No game assets/ROM/ISO are fetched or shipped. No secrets are used.
+# Manual trigger only so pushing this file burns no macOS quota.
+# NOTE: pushing to main still triggers build-ipa.yml (push trigger) —
+# batch the push with a wanted Build-33-line IPA, or expect that run.
+
+name: Build UFC3 IPA (new base, experimental)
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_number:
+        description: "CFBundleVersion for the packaged IPA"
+        type: string
+        default: "34"
+      gpu:
+        description: "GPU driver baked as default (runtime fallback stays on)"
+        type: choice
+        options: [metal, vulkan]
+        default: metal
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-ipa-newbase:
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache pinned official ReXGlue SDK clone
+        uses: actions/cache@v4
+        with:
+          path: rexglue-sdk-official
+          key: newbase-sdk-${{ runner.os }}-${{ hashFiles('metal-own/pins.txt') }}
+
+      - name: Install build tools if missing
+        shell: bash
+        run: |
+          command -v cmake >/dev/null || brew install cmake
+          command -v ninja >/dev/null || brew install ninja
+          cmake --version | head -1
+          ninja --version
+          xcodebuild -version
+          mkdir -p newbase-logs
+
+      # ---- Stage 1: our code must pass host tests -----------------------
+      - name: "Stage 1: host tests (PM4 + driver selection)"
+        shell: bash
+        run: |
+          cmake -S metal-own -B build-host -DCMAKE_BUILD_TYPE=Release \
+            2>&1 | tee newbase-logs/host-configure.log
+          cmake --build build-host --parallel 4 \
+            2>&1 | tee newbase-logs/host-build.log
+          ctest --test-dir build-host --output-on-failure \
+            2>&1 | tee newbase-logs/host-ctest.log
+
+      # ---- Stage 2: our Metal scaffold compiles for iOS arm64 -----------
+      - name: "Stage 2: compile own Metal scaffold for iOS arm64"
+        shell: bash
+        run: |
+          cmake -S metal-own -B build-ios -G Ninja \
+            -DCMAKE_SYSTEM_NAME=iOS \
+            -DCMAKE_OSX_SYSROOT=iphoneos \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=16.0 \
+            -DCMAKE_BUILD_TYPE=Release \
+            2>&1 | tee newbase-logs/ios-configure.log
+          cmake --build build-ios --parallel 4 \
+            --target metal_own_pm4 metal_own_presenter metal_own_driver \
+            2>&1 | tee newbase-logs/ios-build.log
+          ls -lh build-ios/*.a | tee newbase-logs/ios-libs.log
+
+      # ---- Stage 3: official SDK present with driver interface ----------
+      - name: "Stage 3: clone pinned official ReXGlue SDK + header gate"
+        shell: bash
+        run: |
+          read -r _name sdk_url sdk_ref < <(grep -v '^#' metal-own/pins.txt | head -1)
+          echo "SDK: $sdk_url @ $sdk_ref" | tee newbase-logs/sdk-pin.log
+          if [ ! -d rexglue-sdk-official/.git ]; then
+            git clone --depth 1 --branch "$sdk_ref" --recursive \
+              --shallow-submodules "$sdk_url" rexglue-sdk-official
+          fi
+          git -C rexglue-sdk-official checkout -- .
+          git -C rexglue-sdk-official rev-parse HEAD \
+            | tee -a newbase-logs/sdk-pin.log
+          for h in rex/driver_registration.h rex/driver_module.h \
+                   rex/gpu/xenos_graphics_driver.h; do
+            found=$(find rexglue-sdk-official -path "*/$h" -print -quit)
+            if [ -z "$found" ]; then
+              echo "::error::Missing SDK header $h - new base blocked"
+              exit 1
+            fi
+            echo "found $found"
+          done
+
+      # ---- Stage 4: SDK iOS configure + build (the open question) -------
+      - name: "Stage 4: configure + build official SDK for iOS"
+        id: sdk
+        shell: bash
+        run: |
+          if cmake -S rexglue-sdk-official -B build-sdk-ios -G Ninja \
+               -DCMAKE_SYSTEM_NAME=iOS \
+               -DCMAKE_OSX_SYSROOT=iphoneos \
+               -DCMAKE_OSX_ARCHITECTURES=arm64 \
+               -DCMAKE_OSX_DEPLOYMENT_TARGET=16.0 \
+               -DCMAKE_BUILD_TYPE=Release \
+               > newbase-logs/sdk-ios-configure.log 2>&1; then
+            echo PASS > newbase-logs/sdk-ios-configure-result.txt
+          else
+            echo FAIL > newbase-logs/sdk-ios-configure-result.txt
+          fi
+          tail -50 newbase-logs/sdk-ios-configure.log
+          cat newbase-logs/sdk-ios-configure-result.txt
+          echo "configure=$(cat newbase-logs/sdk-ios-configure-result.txt)" \
+            >> "$GITHUB_OUTPUT"
+
+      - name: "Stage 4b: build SDK (only if configure passed)"
+        if: steps.sdk.outputs.configure == 'PASS'
+        shell: bash
+        run: |
+          cmake --build build-sdk-ios --parallel 4 \
+            2>&1 | tee newbase-logs/sdk-ios-build.log
+
+      # ---- Stage 5: package IPA only from a real .app -------------------
+      - name: "Stage 5: locate produced app bundle"
+        id: locate
+        shell: bash
+        run: |
+          app=$(find build-sdk-ios build-ios -name '*.app' -type d \
+                  -print -quit 2>/dev/null || true)
+          echo "app=$app" | tee newbase-logs/locate-app.log
+          if [ -n "$app" ]; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+            echo "app_path=$app" >> "$GITHUB_OUTPUT"
+          else
+            echo "found=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: "Stage 5b: package unsigned IPA (proven Build 33 method)"
+        if: steps.locate.outputs.found == 'true'
+        shell: bash
+        env:
+          BUILD_NUMBER: ${{ inputs.build_number }}
+          GPU_DEFAULT: ${{ inputs.gpu }}
+        run: |
+          rm -rf Payload UFC3-newbase.ipa
+          mkdir -p Payload
+          cp -r "${{ steps.locate.outputs.app_path }}" Payload/ufc3.app
+          # Cover art from repo if present; icon = cover (classic PNGs,
+          # no Assets.car / CFBundleIconName - GBox can strip Assets.car).
+          if [ -f cover.jpg.b64 ]; then
+            base64 -D -i cover.jpg.b64 -o Payload/ufc3.app/cover.jpg
+          fi
+          rm -f Payload/ufc3.app/Assets.car
+          if [ -f Payload/ufc3.app/cover.jpg ]; then
+            sips -s format png -c 420 420 Payload/ufc3.app/cover.jpg \
+              --out /tmp/icon-src.png >/dev/null
+            sips -z 120 120 /tmp/icon-src.png \
+              --out "Payload/ufc3.app/AppIcon60x60@2x.png" >/dev/null
+            sips -z 180 180 /tmp/icon-src.png \
+              --out "Payload/ufc3.app/AppIcon60x60@3x.png" >/dev/null
+            sips -z 152 152 /tmp/icon-src.png \
+              --out "Payload/ufc3.app/AppIcon76x76@2x~ipad.png" >/dev/null
+            sips -z 167 167 /tmp/icon-src.png \
+              --out "Payload/ufc3.app/AppIcon83.5x83.5@2x~ipad.png" >/dev/null
+            sips -z 1024 1024 /tmp/icon-src.png \
+              --out "Payload/ufc3.app/AppIcon1024.png" >/dev/null
+          fi
+          BUILD_NUMBER="$BUILD_NUMBER" python3 - <<'PYEOF'
+          import os, plistlib
+          p = "Payload/ufc3.app/Info.plist"
+          d = plistlib.load(open(p, "rb"))
+          d.update({
+              "CFBundleIdentifier": "com.jojo.ufc3",
+              "CFBundleDisplayName": "UFC 3",
+              "CFBundleName": "UFC 3",
+              "CFBundleShortVersionString": "1.5",
+              "CFBundleVersion": os.environ["BUILD_NUMBER"],
+              "MinimumOSVersion": "16.0",
+              "UIDeviceFamily": [1, 2],
+              "UIStatusBarHidden": True,
+              "UIViewControllerBasedStatusBarAppearance": False,
+              "UIRequiresFullScreen": True,
+              "UILaunchStoryboardName": "LaunchScreen",
+              "UIFileSharingEnabled": True,
+              "LSSupportsOpeningDocumentsInPlace": True,
+              "UISupportedInterfaceOrientations": [
+                  "UIInterfaceOrientationLandscapeLeft",
+                  "UIInterfaceOrientationLandscapeRight"],
+              "UISupportedInterfaceOrientations~ipad": [
+                  "UIInterfaceOrientationLandscapeLeft",
+                  "UIInterfaceOrientationLandscapeRight"],
+              "CFBundleIcons": {"CFBundlePrimaryIcon": {
+                  "CFBundleIconFiles": ["AppIcon60x60"],
+                  "UIPrerenderedIcon": True}},
+              "CFBundleIcons~ipad": {"CFBundlePrimaryIcon": {
+                  "CFBundleIconFiles": ["AppIcon76x76", "AppIcon83.5x83.5",
+                                        "AppIcon60x60"],
+                  "UIPrerenderedIcon": True}},
+          })
+          d.pop("CFBundleIconName", None)
+          plistlib.dump(d, open(p, "wb"))
+          print(plistlib.load(open(p, "rb")))
+          PYEOF
+          ls -la Payload/ufc3.app/
+          zip -r UFC3-newbase.ipa Payload
+
+      - name: Upload IPA
+        if: steps.locate.outputs.found == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: UFC3-newbase-IPA
+          path: UFC3-newbase.ipa
+          if-no-files-found: error
+          retention-days: 14
+
+      # ---- Honest gate: no .app yet = red job, logs explain why ---------
+      - name: Summary + honest gate
+        if: always()
+        shell: bash
+        run: |
+          sdkcfg=$(cat newbase-logs/sdk-ios-configure-result.txt \
+                     2>/dev/null || echo NOT-RUN)
+          {
+            echo "## UFC3 new-base IPA build"
+            echo ""
+            echo "- Official SDK iOS configure: **$sdkcfg**"
+            echo "- App bundle produced: **${{ steps.locate.outputs.found }}**"
+            echo ""
+            echo "No .app = no IPA uploaded, by design. Next work is the"
+            echo "SDK iOS platform layer / codegen spike, then wiring our"
+            echo "metal-own driver module + launcher into the new shell."
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "${{ steps.locate.outputs.found }}" != "true" ]; then
+            echo "::error::New base produced no .app yet - see newbase-logs artifact. Build 33 (build-ipa.yml) remains the shippable IPA."
+            exit 1
+          fi
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: UFC3-newbase-logs
+          path: newbase-logs/
+          if-no-files-found: warn
+          retention-days: 14
