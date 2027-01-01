@@ -16,7 +16,7 @@ jobs:
   build-ipa:
     # macos-15 = arm64 pool; macos-latest (macos-26) hit runner-capacity failures 3x on Build 37
     runs-on: macos-26-intel
-    timeout-minutes: 60
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
       - name: Cache upstream clones
