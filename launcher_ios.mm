@@ -492,9 +492,9 @@ static BOOL OverlayMods(NSString*modsIn,NSString*assets){
  icon.layer.cornerRadius=12;icon.translatesAutoresizingMaskIntoConstraints=NO;
  UILabel*title=[self lab:@"UFC Undisputed 3" s:24 b:YES col:UIColor.whiteColor];
  title.adjustsFontSizeToFitWidth=YES;title.minimumScaleFactor=.7;
- UILabel*ver=[self lab:@"เวอร์ชัน 1.5 build 37" s:13 b:NO col:C(.82,.70,.72,1)];
+ UILabel*ver=[self lab:@"เวอร์ชัน 1.5 build 38" s:13 b:NO col:C(.82,.70,.72,1)];
  self.status=[self lab:@"" s:13 b:NO col:C(.90,.82,.84,1)];
- self.status.numberOfLines=2;self.status.lineBreakMode=NSLineBreakByTruncatingMiddle;
+ self.status.numberOfLines=0;self.status.lineBreakMode=NSLineBreakByWordWrapping;self.status.adjustsFontSizeToFitWidth=YES;self.status.minimumScaleFactor=.75;
  UIButton*sel=[self btn:@"นำเข้า ISO" s:14];
  [sel addTarget:self action:@selector(selectISO) forControlEvents:UIControlEventTouchUpInside];
  UILabel*credit=[self lab:@"Credit: JoJo" s:13 b:YES col:Accent()];
