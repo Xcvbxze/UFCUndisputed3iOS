@@ -2,7 +2,7 @@
 #include <dispatch/dispatch.h>
 #include <stdlib.h>
 static dispatch_semaphore_t g_sem; static UIWindow* g_win; static BOOL g_started=NO; static BOOL g_done=NO; static int g_fps=60; static int g_res=512;
-// Build 36: every menu row maps to a real SDK cvar (env REX_<CVAR>, applied
+// Build 37: every menu row maps to a real SDK cvar (env REX_<CVAR>, applied
 // by ApplyEnvironment after ufc_launcher_wait returns) or a real launcher
 // action. Rows with no engine support were removed, not faked.
 static int g_vsync=0,g_fxaa=0,g_msaa=1,g_letterbox=1,g_safeArea=100,g_dither=0;
@@ -46,8 +46,6 @@ static void ApplySettingsEnv(void){
  // "512p" does NOT parse (build 35 bug), so send explicit dimensions.
  char res[32]; snprintf(res,sizeof(res),"%dx%d",w,h);
  setenv("REX_RESOLUTION",res,1);
- SetEnvInt("REX_VIDEO_MODE_WIDTH",w);
- SetEnvInt("REX_VIDEO_MODE_HEIGHT",h);
  // Guest video-mode refresh rate (Hz). This paces guest vblank; it is
  // not a hard host frame cap, and the menu says so.
  SetEnvInt("REX_VIDEO_MODE_REFRESH_RATE",g_fps);
@@ -55,8 +53,6 @@ static void ApplySettingsEnv(void){
  setenv("REX_SWAP_POST_EFFECT",g_fxaa==2?"fxaa_extreme":(g_fxaa==1?"fxaa":"none"),1);
  SetEnvInt("REX_NATIVE_2X_MSAA",g_msaa);
  SetEnvInt("REX_PRESENT_LETTERBOX",g_letterbox);
- SetEnvInt("REX_PRESENT_SAFE_AREA_X",g_safeArea);
- SetEnvInt("REX_PRESENT_SAFE_AREA_Y",g_safeArea);
  SetEnvInt("REX_PRESENT_ALLOW_OVERSCAN_CUTOFF",g_safeArea<100?1:0);
  SetEnvInt("REX_PRESENT_DITHER",g_dither);
  setenv("REX_PRESENT_EFFECT","bilinear",1); // only effect in this build
@@ -97,7 +93,7 @@ static void EnsureFolders(void){
  setenv("UFC3_LOG_DIR",logs.UTF8String,1);
  setenv("UFC3_USER_DIR",user.UTF8String,1);
  setenv("UFC3_MODS_DIR",mods.UTF8String,1);setenv("MODS_DIR",mods.UTF8String,1);
- // Build 36 settings + anti-stutter, set at launch (before any engine thread starts):
+ // Build 37 settings + anti-stutter, set at launch (before any engine thread starts):
  // persistent shader cache in Documents, async shader compile, vsync off
  // (frame limit still paces), MoltenVK fast paths, quiet MoltenVK logging.
  setenv("UFC3_CACHE_DIR",cache.UTF8String,1);
@@ -107,12 +103,9 @@ static void EnsureFolders(void){
  // user_data_root at <app bundle>/userdata, which is read-only on iOS.
  setenv("REX_CACHE_PATH",cache.UTF8String,1);
  setenv("REX_USER_DATA_ROOT",user.UTF8String,1);
- setenv("REX_MODS_ROOT",mods.UTF8String,1);
  setenv("REX_GPU_BACKEND","vulkan",1);
  setenv("XDG_CACHE_HOME",cache.UTF8String,1);
  ApplySettingsEnv();
- setenv("MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS","0",1);
- setenv("MVK_CONFIG_PREFILL_METAL_COMMAND_BUFFERS","1",1);
  setenv("MVK_CONFIG_FAST_MATH_ENABLED","1",1);
  setenv("MVK_CONFIG_RESUME_LOST_DEVICE","1",1);
  setenv("MVK_CONFIG_LOG_LEVEL","0",1);
@@ -121,7 +114,7 @@ static void EnsureFolders(void){
  NSString*iso=FindISO();
  unsigned long long isoSize=0;
  if(iso)isoSize=[fm attributesOfItemAtPath:[Docs() stringByAppendingPathComponent:iso] error:nil].fileSize;
- NSString*line=[NSString stringWithFormat:@"[%@] UFC 3 build 36 launch | device=%@ iOS=%@ | iso=%@ (%llu bytes) | docs=%@\n",
+ NSString*line=[NSString stringWithFormat:@"[%@] UFC 3 build 37 launch | device=%@ iOS=%@ | iso=%@ (%llu bytes) | docs=%@\n",
   [df stringFromDate:NSDate.date],UIDevice.currentDevice.model,
   UIDevice.currentDevice.systemVersion,iso?:@"(none)",isoSize,Docs()];
  NSString*logPath=[logs stringByAppendingPathComponent:@"launch.log"];
@@ -171,7 +164,7 @@ static void LogLine(NSString*msg){
   NSDateFormatter*df=[NSDateFormatter new];df.dateFormat=@"yyyy-MM-dd HH:mm:ss";
   NSString*line=[NSString stringWithFormat:@"[%@] %@\n",[df stringFromDate:NSDate.date],msg];
   NSFileHandle*h=[NSFileHandle fileHandleForWritingAtPath:logPath];
-  [h seekToEndOfFile];[h writeData:[line dataUsingEncoding:NSUTF8StringEncoding]];[h closeFile];
+  [h seekToEndOfFile];[h writeData:[line dataUsingEncoding:NSUTF8StringEncoding]];[h synchronizeFile];[h closeFile];
   NSLog(@"[UFC3] %@",msg);
  }@catch(NSException*e){NSLog(@"[UFC3] log failed: %@",e.reason);}}
 static uint32_t Rd32(NSData*d,NSUInteger o){
@@ -224,7 +217,7 @@ static BOOL ExtractEntry(NSData*dir,NSUInteger off,NSString*dest,int depth){
    [g_iso seekToFileOffset:pos];
    while(remain){
     @autoreleasepool{
-     uint32_t chunk=MIN(remain,1<<20);
+     uint32_t chunk=MIN(remain,256*1024);
      NSData*data=[g_iso readDataOfLength:chunk];
      if(data.length==0){ok=NO;break;}
      [out writeData:data];
@@ -499,7 +492,7 @@ static BOOL OverlayMods(NSString*modsIn,NSString*assets){
  icon.layer.cornerRadius=12;icon.translatesAutoresizingMaskIntoConstraints=NO;
  UILabel*title=[self lab:@"UFC Undisputed 3" s:24 b:YES col:UIColor.whiteColor];
  title.adjustsFontSizeToFitWidth=YES;title.minimumScaleFactor=.7;
- UILabel*ver=[self lab:@"เวอร์ชัน 1.5 build 36" s:13 b:NO col:C(.82,.70,.72,1)];
+ UILabel*ver=[self lab:@"เวอร์ชัน 1.5 build 37" s:13 b:NO col:C(.82,.70,.72,1)];
  self.status=[self lab:@"" s:13 b:NO col:C(.90,.82,.84,1)];
  self.status.numberOfLines=2;self.status.lineBreakMode=NSLineBreakByTruncatingMiddle;
  UIButton*sel=[self btn:@"นำเข้า ISO" s:14];
@@ -686,18 +679,19 @@ static BOOL OverlayMods(NSString*modsIn,NSString*assets){
  if(!items.count)[items addObject:@"ยังไม่มีไฟล์เซฟ"];
  [self shareItems:items];}
 -(void)play{
+ static BOOL g_playing=NO; if(g_playing){LogLine(@"play: ignored, already in progress");return;} g_playing=YES;
  LogLine(@"play: pressed");
  NSString*iso=FindISO(); NSString*assets=[Docs() stringByAppendingPathComponent:@"assets"];
  NSString*xex=[assets stringByAppendingPathComponent:@"default.xex"];
  NSString*marker=[assets stringByAppendingPathComponent:@".ufc3-installed"];
  NSFileManager*fm=NSFileManager.defaultManager;
- BOOL installed=[fm fileExistsAtPath:marker]&&[fm attributesOfItemAtPath:xex error:nil].fileSize>0;
+ BOOL installed=[fm fileExistsAtPath:marker]&&[fm attributesOfItemAtPath:xex error:nil].fileSize>1024*1024&&[fm fileExistsAtPath:[assets stringByAppendingPathComponent:@"DAT"]];
  LogLine([NSString stringWithFormat:@"play: iso=%@ installed=%d xexExists=%d",
   iso?:@"(none)",installed,[fm fileExistsAtPath:xex]]);
  if(!installed){
   if(!iso){
    self.status.text=@"ยังไม่มีไฟล์เกม\nเลือกไฟล์ ISO เพื่อเริ่มเล่น";
-   LogLine(@"play: no ISO, abort");return;}
+   LogLine(@"play: no ISO, abort");g_playing=NO;return;}
   self.status.text=@"กำลังติดตั้งไฟล์เกมครั้งแรก\nรอสักครู่ อย่าปิดแอป"; self.playBtn.enabled=NO;
   NSString*isoPath=[Docs() stringByAppendingPathComponent:iso];
   dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
@@ -706,11 +700,11 @@ static BOOL OverlayMods(NSString*modsIn,NSString*assets){
    @catch(NSException*e){ok=NO;err=e.reason;
     LogLine([NSString stringWithFormat:@"play: install exception %@",e.reason]);}
    dispatch_async(dispatch_get_main_queue(),^{
-    if(ok){LogLine(@"play: install ok, continuing to engine");[self play];}
+    if(ok){LogLine(@"play: install ok, continuing to engine");g_playing=NO;[self play];}
     else{
      self.status.text=[NSString stringWithFormat:@"ติดตั้งไฟล์เกมไม่สำเร็จ\n%@",
       err?:@"ไฟล์ ISO อาจไม่ถูกต้อง"];
-     self.playBtn.enabled=YES;
+     self.playBtn.enabled=YES;g_playing=NO;
      LogLine([NSString stringWithFormat:@"play: install failed: %@",err]);}});});
   return;}
  // Installed: overlay Thai mods + write config off the main thread, then
@@ -736,17 +730,14 @@ static BOOL OverlayMods(NSString*modsIn,NSString*assets){
    NSString*escCache=[[ [Docs() stringByAppendingPathComponent:@"cache"]
     stringByReplacingOccurrencesOfString:@"\\" withString:@"\\\\"]
     stringByReplacingOccurrencesOfString:@"\"" withString:@"\\\""];
-   NSString*escMods=[[mods stringByReplacingOccurrencesOfString:@"\\" withString:@"\\\\"]
-    stringByReplacingOccurrencesOfString:@"\"" withString:@"\\\""];
-   // Engine reads Documents/ufc3.toml (GetAppRootFolder=Documents on iOS,
    // name "ufc3"). user_data_root/cache_path MUST be here or in env:
    // otherwise OnConfigurePaths falls back to the read-only app bundle.
    int vw=(g_res*16/9)&~1; if(vw<640)vw=640; int vh=g_res<480?480:g_res;
    NSString*toml=[NSString stringWithFormat:
-    @"game_data_root = \"%@\"\nuser_data_root = \"%@\"\ncache_path = \"%@\"\nmods_root = \"%@\"\ngpu_backend = \"vulkan\"\nresolution = \"%dx%d\"\nvideo_mode_width = %d\nvideo_mode_height = %d\nvideo_mode_refresh_rate = %d.0\nvsync = %s\nswap_post_effect = \"%s\"\nnative_2x_msaa = %s\npresent_letterbox = %s\npresent_safe_area_x = %d\npresent_safe_area_y = %d\npresent_allow_overscan_cutoff = %s\npresent_dither = %s\naudio_mute = %s\nhid_rumble_enabled = %s\nshow_fps_counter = %s\nasync_shader_compilation = %s\nstore_shaders = %s\nvulkan_async_skip_incomplete_frames = %s\ndepth_float24_convert_in_pixel_shader = %s\n",
-    escaped,escUser,escCache,escMods,vw,vh,vw,vh,g_fps,
+    @"game_data_root = \"%@\"\nuser_data_root = \"%@\"\ncache_path = \"%@\"\ngpu_backend = \"vulkan\"\nresolution = \"%dx%d\"\nvideo_mode_refresh_rate = %d.0\nvsync = %s\nswap_post_effect = \"%s\"\nnative_2x_msaa = %s\npresent_letterbox = %s\npresent_allow_overscan_cutoff = %s\npresent_dither = %s\naudio_mute = %s\nhid_rumble_enabled = %s\nshow_fps_counter = %s\nasync_shader_compilation = %s\nstore_shaders = %s\nvulkan_async_skip_incomplete_frames = %s\ndepth_float24_convert_in_pixel_shader = %s\n",
+    escaped,escUser,escCache,vw,vh,g_fps,
     g_vsync?"true":"false",g_fxaa==2?"fxaa_extreme":(g_fxaa==1?"fxaa":"none"),
-    g_msaa?"true":"false",g_letterbox?"true":"false",g_safeArea,g_safeArea,
+    g_msaa?"true":"false",g_letterbox?"true":"false",
     g_safeArea<100?"true":"false",g_dither?"true":"false",g_mute?"true":"false",
     g_rumble?"true":"false",g_fpsCounter?"true":"false",g_asyncShader?"true":"false",
     g_storeShaders?"true":"false",g_skipIncomplete?"true":"false",
@@ -768,14 +759,13 @@ static BOOL OverlayMods(NSString*modsIn,NSString*assets){
    setenv("REX_GAME_DATA_ROOT",assets.UTF8String,1);
    setenv("REX_USER_DATA_ROOT",[[Docs() stringByAppendingPathComponent:@"user"] UTF8String],1);
    setenv("REX_CACHE_PATH",[[Docs() stringByAppendingPathComponent:@"cache"] UTF8String],1);
-   setenv("REX_MODS_ROOT",mods.UTF8String,1);
    setenv("REX_GPU_BACKEND","vulkan",1);
   }@catch(NSException*e){err=e.reason;
    LogLine([NSString stringWithFormat:@"play: prepare exception %@",e.reason]);}
   dispatch_async(dispatch_get_main_queue(),^{
    if(err){
     self.status.text=[NSString stringWithFormat:@"เตรียมเกมไม่สำเร็จ\n%@",err];
-    self.playBtn.enabled=YES;return;}
+    self.playBtn.enabled=YES;g_playing=NO;return;}
    [self startEngine];});});}
 -(void)startEngine{
  LogLine(@"play: handing over to engine");
@@ -784,16 +774,14 @@ static BOOL OverlayMods(NSString*modsIn,NSString*assets){
    [[UIWindowSceneGeometryPreferencesIOS alloc]
     initWithInterfaceOrientations:UIInterfaceOrientationMaskLandscape] errorHandler:nil];}
  [UIViewController attemptRotationToDeviceOrientation];
- g_win.hidden=YES;ModsInfo();
- // Build 36: all menu settings -> real cvars via env (see ApplySettingsEnv).
+ g_win.hidden=YES;g_win.rootViewController=nil;ModsInfo();
+ // Build 37: all menu settings -> real cvars via env (see ApplySettingsEnv).
  ApplySettingsEnv();
  NSString*cache=[Docs() stringByAppendingPathComponent:@"cache"];
  [[NSFileManager defaultManager]createDirectoryAtPath:cache withIntermediateDirectories:YES attributes:nil error:nil];
  setenv("UFC3_CACHE_DIR",cache.UTF8String,1);
  setenv("REX_CACHE_PATH",cache.UTF8String,1);
  setenv("XDG_CACHE_HOME",cache.UTF8String,1);
- setenv("MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS","0",1);
- setenv("MVK_CONFIG_PREFILL_METAL_COMMAND_BUFFERS","1",1);
  setenv("MVK_CONFIG_FAST_MATH_ENABLED","1",1);
  setenv("MVK_CONFIG_RESUME_LOST_DEVICE","1",1);
  setenv("MVK_CONFIG_LOG_LEVEL","0",1);
