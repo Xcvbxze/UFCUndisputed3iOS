@@ -2,6 +2,7 @@
 #include <dispatch/dispatch.h>
 #include <stdlib.h>
 #include <copyfile.h> // Build 43: APFS clone import (near-zero extra space)
+#include <Block.h> // Build 44: heap-copy progress block (MRC stack-block crash)
 #include <errno.h>
 #include <string.h>
 // === UFC41 INFLATE/ZIP CORE BEGIN ===
@@ -441,7 +442,7 @@ static void EnsureFolders(void){
  NSString*iso=FindISO();
  unsigned long long isoSize=0;
  if(iso)isoSize=[fm attributesOfItemAtPath:[Docs() stringByAppendingPathComponent:iso] error:nil].fileSize;
- NSString*line=[NSString stringWithFormat:@"[%@] UFC 3 build 43 launch | device=%@ iOS=%@ | iso=%@ (%llu bytes) | docs=%@\n",
+ NSString*line=[NSString stringWithFormat:@"[%@] UFC 3 build 44 launch | device=%@ iOS=%@ | iso=%@ (%llu bytes) | docs=%@\n",
   [df stringFromDate:NSDate.date],UIDevice.currentDevice.model,
   UIDevice.currentDevice.systemVersion,iso?:@"(none)",isoSize,Docs()];
  NSString*logPath=[logs stringByAppendingPathComponent:@"launch.log"];
@@ -533,7 +534,7 @@ static BOOL ExtractEntry(NSData*dir,NSUInteger off,NSString*dest,int depth){
  [dir getBytes:&right range:NSMakeRange(off+2,2)];
  if(left==0xFFFF&&right==0xFFFF)return YES;
  if(left&&(NSUInteger)left*4!=off)
-  if(!ExtractEntry(dir,left*4,dest,depth+1))return NO;
+  if(!ExtractEntry(dir,left*4,dest,depth))return NO;
  uint32_t sec=Rd32(dir,off+4), sz=Rd32(dir,off+8);
  uint8_t attr,nlen; [dir getBytes:&attr range:NSMakeRange(off+12,1)];
  [dir getBytes:&nlen range:NSMakeRange(off+13,1)];
@@ -541,7 +542,7 @@ static BOOL ExtractEntry(NSData*dir,NSUInteger off,NSString*dest,int depth){
  NSString*name=[[NSString alloc]initWithData:[dir subdataWithRange:NSMakeRange(off+14,nlen)] encoding:NSUTF8StringEncoding];
  if(!name.length||[name isEqualToString:@"."]||[name isEqualToString:@".."]||
     [name rangeOfString:@"/"].location!=NSNotFound){
-  if(right&&(NSUInteger)right*4!=off)return ExtractEntry(dir,right*4,dest,depth+1);
+  if(right&&(NSUInteger)right*4!=off)return ExtractEntry(dir,right*4,dest,depth);
   return YES;}
  NSString*path=[dest stringByAppendingPathComponent:name];
  NSFileManager*fm=NSFileManager.defaultManager;
@@ -584,7 +585,7 @@ static BOOL ExtractEntry(NSData*dir,NSUInteger off,NSString*dest,int depth){
    if(FreeSpaceBytes()<256ULL*1024*1024){
     g_installError=@"พื้นที่เครื่องเต็มระหว่างแตกไฟล์เกม เคลียร์พื้นที่แล้วกดเล่นอีกครั้ง";
     return NO;}}}
- if(right&&(NSUInteger)right*4!=off)return ExtractEntry(dir,right*4,dest,depth+1);
+ if(right&&(NSUInteger)right*4!=off)return ExtractEntry(dir,right*4,dest,depth);
  return YES;}}
 // Build 43: read-only walk of the XDVDFS tree mirroring ExtractDir/
 // ExtractEntry, summing file sizes so InstallGame can refuse early
@@ -608,7 +609,7 @@ static BOOL ScanEntry(NSData*dir,NSUInteger off,int depth){
  [dir getBytes:&right range:NSMakeRange(off+2,2)];
  if(left==0xFFFF&&right==0xFFFF)return YES;
  if(left&&(NSUInteger)left*4!=off)
-  if(!ScanEntry(dir,left*4,depth+1))return NO;
+  if(!ScanEntry(dir,left*4,depth))return NO;
  uint32_t sec=Rd32(dir,off+4), sz=Rd32(dir,off+8);
  uint8_t attr,nlen; [dir getBytes:&attr range:NSMakeRange(off+12,1)];
  [dir getBytes:&nlen range:NSMakeRange(off+13,1)];
@@ -616,7 +617,7 @@ static BOOL ScanEntry(NSData*dir,NSUInteger off,int depth){
  NSString*name=[[NSString alloc]initWithData:[dir subdataWithRange:NSMakeRange(off+14,nlen)] encoding:NSUTF8StringEncoding];
  if(!name.length||[name isEqualToString:@"."]||[name isEqualToString:@".."]||
     [name rangeOfString:@"/"].location!=NSNotFound){
-  if(right&&(NSUInteger)right*4!=off)return ScanEntry(dir,right*4,depth+1);
+  if(right&&(NSUInteger)right*4!=off)return ScanEntry(dir,right*4,depth);
   return YES;}
  if(attr&0x10){
   if(sz&&!ScanDir(sec,sz,depth+1))return NO;}
@@ -624,7 +625,7 @@ static BOOL ScanEntry(NSData*dir,NSUInteger off,int depth){
   uint64_t pos=g_base+(uint64_t)sec*2048;
   if(pos+sz>g_isoSize){g_installError=[NSString stringWithFormat:@"ไฟล์ %@ ใน ISO ไม่ครบ",name];return NO;}
   g_scanFiles++; g_scanBytes+=sz;}
- if(right&&(NSUInteger)right*4!=off)return ScanEntry(dir,right*4,depth+1);
+ if(right&&(NSUInteger)right*4!=off)return ScanEntry(dir,right*4,depth);
  return YES;}}
 static BOOL InstallGame(NSString*isoPath,NSString*assets){
  g_installError=nil;
@@ -1686,7 +1687,7 @@ static BOOL ApplyAllMods(NSString*assets,NSString*isoPath){
  icon.layer.cornerRadius=12;icon.translatesAutoresizingMaskIntoConstraints=NO;
  UILabel*title=[self lab:@"UFC Undisputed 3" s:24 b:YES col:UIColor.whiteColor];
  title.adjustsFontSizeToFitWidth=YES;title.minimumScaleFactor=.7;
- UILabel*ver=[self lab:@"เวอร์ชัน 1.5 build 43" s:13 b:NO col:C(.82,.70,.72,1)];
+ UILabel*ver=[self lab:@"เวอร์ชัน 1.5 build 44" s:13 b:NO col:C(.82,.70,.72,1)];
  self.status=[self lab:@"" s:13 b:NO col:C(.90,.82,.84,1)];
  self.status.numberOfLines=0;self.status.lineBreakMode=NSLineBreakByWordWrapping;self.status.adjustsFontSizeToFitWidth=YES;self.status.minimumScaleFactor=.75;
  UIButton*sel=[self btn:@"นำเข้า ISO" s:14];self.importBtn=sel;
@@ -2241,17 +2242,21 @@ static BOOL ApplyAllMods(NSString*assets,NSString*isoPath){
   self.status.text=@"กำลังติดตั้งไฟล์เกมครั้งแรก\nรอสักครู่ อย่าปิดแอป"; self.playBtn.enabled=NO;
   self.importProgress.hidden=NO;self.importProgress.progress=0;
   __unsafe_unretained typeof(self)weakSelf=self;
-  g_installProgress=^(float frac){
+  // Build 44 crash fix: MRC file, block literal assigned to a
+  // global stays on the STACK and dangles after -play returns;
+  // first progress callback crashed Build 43 instantly on Play.
+  if(g_installProgress){Block_release(g_installProgress);g_installProgress=nil;}
+  g_installProgress=Block_copy(^(float frac){
    weakSelf.importProgress.progress=frac;
    weakSelf.status.text=[NSString stringWithFormat:
-    @"กำลังแตกไฟล์เกม %d%%\nอย่าปิดแอป",(int)(frac*100)];};
+    @"กำลังแตกไฟล์เกม %d%%\nอย่าปิดแอป",(int)(frac*100)];});
   NSString*isoPath=[Docs() stringByAppendingPathComponent:iso];
   dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
    BOOL ok=NO; NSString*err=nil;
    @try{ok=InstallGame(isoPath,assets);err=g_installError;}
    @catch(NSException*e){ok=NO;err=e.reason;
     LogLine([NSString stringWithFormat:@"play: install exception %@",e.reason]);}
-   g_installProgress=nil;
+   if(g_installProgress){Block_release(g_installProgress);g_installProgress=nil;}
    dispatch_async(dispatch_get_main_queue(),^{
     self.importProgress.hidden=YES;
     if(ok){LogLine(@"play: install ok, continuing to engine");g_playing=NO;[self play];}
