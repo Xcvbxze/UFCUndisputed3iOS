@@ -1,39 +1,39 @@
 #import <UIKit/UIKit.h>
 #include <dispatch/dispatch.h>
 #include <stdlib.h>
-static dispatch_semaphore_t g_sem; static UIWindow* g_win; static BOOL g_started=NO; static BOOL g_done=NO; static int g_fps=60; static int g_res=512;
-// Build 37: every menu row maps to a real SDK cvar (env REX_<CVAR>, applied
+static dispatch_semaphore_t g_sem; static UIWindow* g_win; static BOOL g_started=NO; static BOOL g_done=NO; static int g_fps=30; static int g_res=720;
+// Build 39: every menu row maps to a real SDK cvar (env REX_<CVAR>, applied
 // by ApplyEnvironment after ufc_launcher_wait returns) or a real launcher
 // action. Rows with no engine support were removed, not faked.
-static int g_vsync=0,g_fxaa=0,g_msaa=1,g_letterbox=1,g_safeArea=100,g_dither=0;
+static int g_vsync=1,g_fxaa=0,g_msaa=0,g_letterbox=1,g_safeArea=100,g_dither=0;
 static int g_mute=0,g_rumble=1,g_fpsCounter=0,g_thai=1;
-static int g_asyncShader=1,g_storeShaders=1,g_skipIncomplete=1,g_depthConvert=0;
+static int g_asyncShader=0,g_storeShaders=1,g_skipIncomplete=0,g_depthConvert=0;
 static BOOL g_settingsLoaded=NO;
 static void LoadSettings(void){
  if(g_settingsLoaded)return; g_settingsLoaded=YES;
  NSUserDefaults*d=NSUserDefaults.standardUserDefaults;
- if(![d objectForKey:@"ufc36_saved"])return;
- g_fps=(int)[d integerForKey:@"ufc36_fps"]; g_res=(int)[d integerForKey:@"ufc36_res"];
- g_vsync=(int)[d integerForKey:@"ufc36_vsync"]; g_fxaa=(int)[d integerForKey:@"ufc36_fxaa"];
- g_msaa=(int)[d integerForKey:@"ufc36_msaa"]; g_letterbox=(int)[d integerForKey:@"ufc36_letterbox"];
- g_safeArea=(int)[d integerForKey:@"ufc36_safe"]; g_dither=(int)[d integerForKey:@"ufc36_dither"];
- g_mute=(int)[d integerForKey:@"ufc36_mute"]; g_rumble=(int)[d integerForKey:@"ufc36_rumble"];
- g_fpsCounter=(int)[d integerForKey:@"ufc36_fpscounter"]; g_thai=(int)[d integerForKey:@"ufc36_thai"];
- g_asyncShader=(int)[d integerForKey:@"ufc36_async"]; g_storeShaders=(int)[d integerForKey:@"ufc36_store"];
- g_skipIncomplete=(int)[d integerForKey:@"ufc36_skip"]; g_depthConvert=(int)[d integerForKey:@"ufc36_depth"];
- if(g_fps<20||g_fps>60)g_fps=60; if(g_res<448||g_res>720)g_res=512;
+ if(![d objectForKey:@"ufc39_saved"])return;
+ g_fps=(int)[d integerForKey:@"ufc39_fps"]; g_res=(int)[d integerForKey:@"ufc39_res"];
+ g_vsync=(int)[d integerForKey:@"ufc39_vsync"]; g_fxaa=(int)[d integerForKey:@"ufc39_fxaa"];
+ g_msaa=(int)[d integerForKey:@"ufc39_msaa"]; g_letterbox=(int)[d integerForKey:@"ufc39_letterbox"];
+ g_safeArea=(int)[d integerForKey:@"ufc39_safe"]; g_dither=(int)[d integerForKey:@"ufc39_dither"];
+ g_mute=(int)[d integerForKey:@"ufc39_mute"]; g_rumble=(int)[d integerForKey:@"ufc39_rumble"];
+ g_fpsCounter=(int)[d integerForKey:@"ufc39_fpscounter"]; g_thai=(int)[d integerForKey:@"ufc39_thai"];
+ g_asyncShader=(int)[d integerForKey:@"ufc39_async"]; g_storeShaders=(int)[d integerForKey:@"ufc39_store"];
+ g_skipIncomplete=(int)[d integerForKey:@"ufc39_skip"]; g_depthConvert=(int)[d integerForKey:@"ufc39_depth"];
+ if(g_fps<20||g_fps>60)g_fps=30; if(g_res<448||g_res>720)g_res=720;
  if(g_safeArea<60||g_safeArea>100)g_safeArea=100;}
 static void SaveSettings(void){
  NSUserDefaults*d=NSUserDefaults.standardUserDefaults;
- [d setBool:YES forKey:@"ufc36_saved"];
- [d setInteger:g_fps forKey:@"ufc36_fps"];[d setInteger:g_res forKey:@"ufc36_res"];
- [d setInteger:g_vsync forKey:@"ufc36_vsync"];[d setInteger:g_fxaa forKey:@"ufc36_fxaa"];
- [d setInteger:g_msaa forKey:@"ufc36_msaa"];[d setInteger:g_letterbox forKey:@"ufc36_letterbox"];
- [d setInteger:g_safeArea forKey:@"ufc36_safe"];[d setInteger:g_dither forKey:@"ufc36_dither"];
- [d setInteger:g_mute forKey:@"ufc36_mute"];[d setInteger:g_rumble forKey:@"ufc36_rumble"];
- [d setInteger:g_fpsCounter forKey:@"ufc36_fpscounter"];[d setInteger:g_thai forKey:@"ufc36_thai"];
- [d setInteger:g_asyncShader forKey:@"ufc36_async"];[d setInteger:g_storeShaders forKey:@"ufc36_store"];
- [d setInteger:g_skipIncomplete forKey:@"ufc36_skip"];[d setInteger:g_depthConvert forKey:@"ufc36_depth"];
+ [d setBool:YES forKey:@"ufc39_saved"];
+ [d setInteger:g_fps forKey:@"ufc39_fps"];[d setInteger:g_res forKey:@"ufc39_res"];
+ [d setInteger:g_vsync forKey:@"ufc39_vsync"];[d setInteger:g_fxaa forKey:@"ufc39_fxaa"];
+ [d setInteger:g_msaa forKey:@"ufc39_msaa"];[d setInteger:g_letterbox forKey:@"ufc39_letterbox"];
+ [d setInteger:g_safeArea forKey:@"ufc39_safe"];[d setInteger:g_dither forKey:@"ufc39_dither"];
+ [d setInteger:g_mute forKey:@"ufc39_mute"];[d setInteger:g_rumble forKey:@"ufc39_rumble"];
+ [d setInteger:g_fpsCounter forKey:@"ufc39_fpscounter"];[d setInteger:g_thai forKey:@"ufc39_thai"];
+ [d setInteger:g_asyncShader forKey:@"ufc39_async"];[d setInteger:g_storeShaders forKey:@"ufc39_store"];
+ [d setInteger:g_skipIncomplete forKey:@"ufc39_skip"];[d setInteger:g_depthConvert forKey:@"ufc39_depth"];
  [d synchronize];}
 static void SetEnvInt(const char*name,int v){
  char buf[32]; snprintf(buf,sizeof(buf),"%d",v); setenv(name,buf,1);}
@@ -63,7 +63,8 @@ static void ApplySettingsEnv(void){
  SetEnvInt("REX_STORE_SHADERS",g_storeShaders);
  SetEnvInt("REX_VULKAN_ASYNC_SKIP_INCOMPLETE_FRAMES",g_skipIncomplete);
  SetEnvInt("REX_DEPTH_FLOAT24_CONVERT_IN_PIXEL_SHADER",g_depthConvert);
- setenv("REX_GPU_BACKEND","vulkan",1);}
+ setenv("REX_GPU_BACKEND","vulkan",1);
+ SetEnvInt("REX_FULLSCREEN",1);}
 static NSString* Docs(void){return [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory,NSUserDomainMask,YES) firstObject];}
 static NSString* FindISO(void){
  // Accept .iso AND .img (Jo's game file is rom.img); pick the largest
@@ -106,15 +107,13 @@ static void EnsureFolders(void){
  setenv("REX_GPU_BACKEND","vulkan",1);
  setenv("XDG_CACHE_HOME",cache.UTF8String,1);
  ApplySettingsEnv();
- setenv("MVK_CONFIG_FAST_MATH_ENABLED","1",1);
- setenv("MVK_CONFIG_RESUME_LOST_DEVICE","1",1);
- setenv("MVK_CONFIG_LOG_LEVEL","0",1);
+ setenv("MVK_CONFIG_LOG_LEVEL","1",1);
  NSDateFormatter*df=[NSDateFormatter new];
  df.dateFormat=@"yyyy-MM-dd HH:mm:ss";
  NSString*iso=FindISO();
  unsigned long long isoSize=0;
  if(iso)isoSize=[fm attributesOfItemAtPath:[Docs() stringByAppendingPathComponent:iso] error:nil].fileSize;
- NSString*line=[NSString stringWithFormat:@"[%@] UFC 3 build 37 launch | device=%@ iOS=%@ | iso=%@ (%llu bytes) | docs=%@\n",
+ NSString*line=[NSString stringWithFormat:@"[%@] UFC 3 build 39 launch | device=%@ iOS=%@ | iso=%@ (%llu bytes) | docs=%@\n",
   [df stringFromDate:NSDate.date],UIDevice.currentDevice.model,
   UIDevice.currentDevice.systemVersion,iso?:@"(none)",isoSize,Docs()];
  NSString*logPath=[logs stringByAppendingPathComponent:@"launch.log"];
@@ -183,7 +182,7 @@ static BOOL ExtractDir(uint32_t sector,uint32_t size,NSString*dest,int depth){
  return ExtractEntry(dir,0,dest,depth);}
 static BOOL ExtractEntry(NSData*dir,NSUInteger off,NSString*dest,int depth){
  @autoreleasepool{
- if(depth>64)return YES;
+ if(depth>64){g_installError=@"โครงสร้าง ISO ลึกผิดปกติ แตกไฟล์ไม่ครบ";return NO;}
  if(off+14>dir.length)return YES;
  uint16_t left,right; [dir getBytes:&left range:NSMakeRange(off,2)];
  [dir getBytes:&right range:NSMakeRange(off+2,2)];
@@ -492,7 +491,7 @@ static BOOL OverlayMods(NSString*modsIn,NSString*assets){
  icon.layer.cornerRadius=12;icon.translatesAutoresizingMaskIntoConstraints=NO;
  UILabel*title=[self lab:@"UFC Undisputed 3" s:24 b:YES col:UIColor.whiteColor];
  title.adjustsFontSizeToFitWidth=YES;title.minimumScaleFactor=.7;
- UILabel*ver=[self lab:@"เวอร์ชัน 1.5 build 38" s:13 b:NO col:C(.82,.70,.72,1)];
+ UILabel*ver=[self lab:@"เวอร์ชัน 1.5 build 39" s:13 b:NO col:C(.82,.70,.72,1)];
  self.status=[self lab:@"" s:13 b:NO col:C(.90,.82,.84,1)];
  self.status.numberOfLines=0;self.status.lineBreakMode=NSLineBreakByWordWrapping;self.status.adjustsFontSizeToFitWidth=YES;self.status.minimumScaleFactor=.75;
  UIButton*sel=[self btn:@"นำเข้า ISO" s:14];
@@ -685,7 +684,11 @@ static BOOL OverlayMods(NSString*modsIn,NSString*assets){
  NSString*xex=[assets stringByAppendingPathComponent:@"default.xex"];
  NSString*marker=[assets stringByAppendingPathComponent:@".ufc3-installed"];
  NSFileManager*fm=NSFileManager.defaultManager;
- BOOL installed=[fm fileExistsAtPath:marker]&&[fm attributesOfItemAtPath:xex error:nil].fileSize>1024*1024&&[fm fileExistsAtPath:[assets stringByAppendingPathComponent:@"DAT"]];
+ NSString*markerText=[NSString stringWithContentsOfFile:marker encoding:NSUTF8StringEncoding error:nil];
+ long markerFiles=0;
+ if(markerText)sscanf(markerText.UTF8String,"files=%ld",&markerFiles);
+ BOOL installed=markerFiles>=4000&&[fm attributesOfItemAtPath:xex error:nil].fileSize>1024*1024&&[fm fileExistsAtPath:[assets stringByAppendingPathComponent:@"DAT/ytx/EN"]];
+ LogLine([NSString stringWithFormat:@"play: markerFiles=%ld",markerFiles]);
  LogLine([NSString stringWithFormat:@"play: iso=%@ installed=%d xexExists=%d",
   iso?:@"(none)",installed,[fm fileExistsAtPath:xex]]);
  if(!installed){
@@ -733,26 +736,17 @@ static BOOL OverlayMods(NSString*modsIn,NSString*assets){
    // name "ufc3"). user_data_root/cache_path MUST be here or in env:
    // otherwise OnConfigurePaths falls back to the read-only app bundle.
    int vw=(g_res*16/9)&~1; if(vw<640)vw=640; int vh=g_res<480?480:g_res;
+   // Build 39: minimal toml only. All graphics settings go via env
+   // (ApplyEnvironment after launcher), so a strict toml parser or a
+   // wrong-typed value can never black-screen the handover.
    NSString*toml=[NSString stringWithFormat:
-    @"game_data_root = \"%@\"\nuser_data_root = \"%@\"\ncache_path = \"%@\"\ngpu_backend = \"vulkan\"\nresolution = \"%dx%d\"\nvideo_mode_refresh_rate = %d.0\nvsync = %s\nswap_post_effect = \"%s\"\nnative_2x_msaa = %s\npresent_letterbox = %s\npresent_allow_overscan_cutoff = %s\npresent_dither = %s\naudio_mute = %s\nhid_rumble_enabled = %s\nshow_fps_counter = %s\nasync_shader_compilation = %s\nstore_shaders = %s\nvulkan_async_skip_incomplete_frames = %s\ndepth_float24_convert_in_pixel_shader = %s\n",
-    escaped,escUser,escCache,vw,vh,g_fps,
-    g_vsync?"true":"false",g_fxaa==2?"fxaa_extreme":(g_fxaa==1?"fxaa":"none"),
-    g_msaa?"true":"false",g_letterbox?"true":"false",
-    g_safeArea<100?"true":"false",g_dither?"true":"false",g_mute?"true":"false",
-    g_rumble?"true":"false",g_fpsCounter?"true":"false",g_asyncShader?"true":"false",
-    g_storeShaders?"true":"false",g_skipIncomplete?"true":"false",
-    g_depthConvert?"true":"false"];
+    @"game_data_root = \"%@\"\nuser_data_root = \"%@\"\ncache_path = \"%@\"\ngpu_backend = \"vulkan\"\nfullscreen = true\n",
+    escaped,escUser,escCache];
    NSError*werr=nil;
    NSString*tomlPath=[Docs() stringByAppendingPathComponent:@"ufc3.toml"];
    if(![toml writeToFile:tomlPath atomically:YES encoding:NSUTF8StringEncoding error:&werr])
     err=[NSString stringWithFormat:@"เขียนไฟล์ตั้งค่าไม่ได้: %@",werr.localizedDescription];
    else LogLine([NSString stringWithFormat:@"play: ufc3.toml written: %@",toml]);
-   // Extra copies where the engine might look for its config.
-   [toml writeToFile:[assets stringByAppendingPathComponent:@"ufc3.toml"]
-    atomically:YES encoding:NSUTF8StringEncoding error:nil];
-   [toml writeToFile:[[Docs() stringByAppendingPathComponent:@"user"]
-    stringByAppendingPathComponent:@"ufc3.toml"]
-    atomically:YES encoding:NSUTF8StringEncoding error:nil];
    // Also point cwd + env at Documents so the engine finds ufc3.toml
    // regardless of which search path it uses.
    [[NSFileManager defaultManager]changeCurrentDirectoryPath:Docs()];
@@ -774,20 +768,30 @@ static BOOL OverlayMods(NSString*modsIn,NSString*assets){
    [[UIWindowSceneGeometryPreferencesIOS alloc]
     initWithInterfaceOrientations:UIInterfaceOrientationMaskLandscape] errorHandler:nil];}
  [UIViewController attemptRotationToDeviceOrientation];
- g_win.hidden=YES;g_win.rootViewController=nil;ModsInfo();
- // Build 37: all menu settings -> real cvars via env (see ApplySettingsEnv).
+ // Build 39 black-screen fix: fully detach the launcher window from
+ // the scene and resign key status BEFORE SDL creates its window.
+ // A hidden Alert-level key window can leave SDL's Metal view
+ // unpresented (black screen, game running underneath).
+ [g_win resignKeyWindow];
+ g_win.hidden=YES;g_win.rootViewController=nil;
+ g_win.windowScene=nil;g_win=nil;
+ LogLine(@"play: launcher window detached from scene");
+ // Build 39: all menu settings -> real cvars via env (see ApplySettingsEnv).
  ApplySettingsEnv();
  NSString*cache=[Docs() stringByAppendingPathComponent:@"cache"];
  [[NSFileManager defaultManager]createDirectoryAtPath:cache withIntermediateDirectories:YES attributes:nil error:nil];
  setenv("UFC3_CACHE_DIR",cache.UTF8String,1);
  setenv("REX_CACHE_PATH",cache.UTF8String,1);
  setenv("XDG_CACHE_HOME",cache.UTF8String,1);
- setenv("MVK_CONFIG_FAST_MATH_ENABLED","1",1);
- setenv("MVK_CONFIG_RESUME_LOST_DEVICE","1",1);
- setenv("MVK_CONFIG_LOG_LEVEL","0",1);
+ setenv("MVK_CONFIG_LOG_LEVEL","1",1);
  LogLine([NSString stringWithFormat:@"play: env set fps=%d res=%d vsync=%d fxaa=%d msaa=%d letterbox=%d safe=%d mute=%d rumble=%d thai=%d, signalling engine start",g_fps,g_res,g_vsync,g_fxaa,g_msaa,g_letterbox,g_safeArea,g_mute,g_rumble,g_thai]);
- [self dismissViewControllerAnimated:NO completion:nil];
- g_done=YES;if(g_sem)dispatch_semaphore_signal(g_sem);}
+ // Let UIKit finish removing the launcher window, then release the
+ // engine. The main runloop is being pumped in ufc_launcher_wait, so
+ // this delayed block runs while the engine thread still waits.
+ dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(0.5*NSEC_PER_SEC)),
+  dispatch_get_main_queue(),^{
+   LogLine(@"play: signalling engine after window teardown");
+   g_done=YES;if(g_sem)dispatch_semaphore_signal(g_sem);});}
 @end
 
 extern "C" void ufc_launcher_wait(void){
@@ -800,7 +804,7 @@ extern "C" void ufc_launcher_wait(void){
   g_win=[[UIWindow alloc]initWithWindowScene:scene];
   g_win.frame=scene.coordinateSpace.bounds;
   g_win.backgroundColor=[UIColor colorWithRed:.05 green:.05 blue:.06 alpha:1];
-  g_win.windowLevel=UIWindowLevelAlert+1;
+  g_win.windowLevel=UIWindowLevelNormal;
   UFCLauncherVC*vc=[UFCLauncherVC new];
   vc.view.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
   vc.view.frame=g_win.bounds;
