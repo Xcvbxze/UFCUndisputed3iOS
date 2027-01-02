@@ -283,19 +283,24 @@ static long UFC41ZipLocalDataOffset(const uint8_t*hdr,size_t len){
  return 30+UFC41Rd16(hdr+26)+UFC41Rd16(hdr+28);}
 // === UFC41 INFLATE/ZIP CORE END ===
 
-static dispatch_semaphore_t g_sem; static UIWindow* g_win; static BOOL g_started=NO; static BOOL g_done=NO; static int g_fps=30; static int g_res=720;
+static dispatch_semaphore_t g_sem; static UIWindow* g_win; static BOOL g_started=NO; static BOOL g_done=NO; static int g_fps=60; static int g_res=720;
 // Build 39: every menu row maps to a real SDK cvar (env REX_<CVAR>, applied
 // by ApplyEnvironment after ufc_launcher_wait returns) or a real launcher
 // action. Rows with no engine support were removed, not faked.
-static int g_vsync=1,g_fxaa=0,g_msaa=0,g_letterbox=1,g_safeArea=100,g_dither=0;
+static int g_vsync=1,g_fxaa=1,g_msaa=1,g_letterbox=1,g_safeArea=100,g_dither=1;
+// Build 42: upstream draw_resolution_scale defaults to 2 (4x pixels,
+// silent heat/crash load). Pin it explicitly; 2x stays a menu choice.
+// anisotropic_override: -1=game default, 3=4x, 4=8x, 5=16x (real cvar).
+static int g_drawScale=1,g_aniso=4;
 static int g_mute=0,g_rumble=1,g_fpsCounter=0,g_thai=1;
 static int g_asyncShader=0,g_storeShaders=1,g_skipIncomplete=0,g_depthConvert=0;
 static BOOL g_settingsLoaded=NO;
 static BOOL g_importing=NO; // Build 40: one import at a time, Play locked during it
+static void SaveSettings(void);
 static void LoadSettings(void){
  if(g_settingsLoaded)return; g_settingsLoaded=YES;
  NSUserDefaults*d=NSUserDefaults.standardUserDefaults;
- if(![d objectForKey:@"ufc39_saved"])return;
+ if([d objectForKey:@"ufc39_saved"]){
  g_fps=(int)[d integerForKey:@"ufc39_fps"]; g_res=(int)[d integerForKey:@"ufc39_res"];
  g_vsync=(int)[d integerForKey:@"ufc39_vsync"]; g_fxaa=(int)[d integerForKey:@"ufc39_fxaa"];
  g_msaa=(int)[d integerForKey:@"ufc39_msaa"]; g_letterbox=(int)[d integerForKey:@"ufc39_letterbox"];
@@ -304,8 +309,20 @@ static void LoadSettings(void){
  g_fpsCounter=(int)[d integerForKey:@"ufc39_fpscounter"]; g_thai=(int)[d integerForKey:@"ufc39_thai"];
  g_asyncShader=(int)[d integerForKey:@"ufc39_async"]; g_storeShaders=(int)[d integerForKey:@"ufc39_store"];
  g_skipIncomplete=(int)[d integerForKey:@"ufc39_skip"]; g_depthConvert=(int)[d integerForKey:@"ufc39_depth"];
- if(g_fps<20||g_fps>60)g_fps=30; if(g_res<448||g_res>720)g_res=720;
- if(g_safeArea<60||g_safeArea>100)g_safeArea=100;}
+ if([d objectForKey:@"ufc42_scale"])g_drawScale=(int)[d integerForKey:@"ufc42_scale"];
+ if([d objectForKey:@"ufc42_aniso"])g_aniso=(int)[d integerForKey:@"ufc42_aniso"];}
+ // 60 Hz = original game speed; below 60 the whole game slows down,
+ // above 60 it runs fast-forward, so only 30/60 are offered.
+ if(g_fps!=30&&g_fps!=60)g_fps=60; if(g_res<448||g_res>720)g_res=720;
+ if(g_safeArea<60||g_safeArea>100)g_safeArea=100;
+ if(g_drawScale!=1&&g_drawScale!=2)g_drawScale=1;
+ if(g_aniso!=-1&&g_aniso!=3&&g_aniso!=4&&g_aniso!=5)g_aniso=4;
+ // Build 42 one-time migration (Jo: unlock 60 + prettier picture):
+ // applies the quality bundle once, then the menu owns the values.
+ if(![d objectForKey:@"ufc42_quality"]){
+  g_fps=60;g_res=720;g_vsync=1;g_fxaa=1;g_msaa=1;g_dither=1;
+  g_drawScale=1;g_aniso=4;
+  [d setBool:YES forKey:@"ufc42_quality"];SaveSettings();}}
 static void SaveSettings(void){
  NSUserDefaults*d=NSUserDefaults.standardUserDefaults;
  [d setBool:YES forKey:@"ufc39_saved"];
@@ -317,6 +334,7 @@ static void SaveSettings(void){
  [d setInteger:g_fpsCounter forKey:@"ufc39_fpscounter"];[d setInteger:g_thai forKey:@"ufc39_thai"];
  [d setInteger:g_asyncShader forKey:@"ufc39_async"];[d setInteger:g_storeShaders forKey:@"ufc39_store"];
  [d setInteger:g_skipIncomplete forKey:@"ufc39_skip"];[d setInteger:g_depthConvert forKey:@"ufc39_depth"];
+ [d setInteger:g_drawScale forKey:@"ufc42_scale"];[d setInteger:g_aniso forKey:@"ufc42_aniso"];
  [d synchronize];}
 static void SetEnvInt(const char*name,int v){
  char buf[32]; snprintf(buf,sizeof(buf),"%d",v); setenv(name,buf,1);}
@@ -339,6 +357,11 @@ static void ApplySettingsEnv(void){
  SetEnvInt("REX_PRESENT_ALLOW_OVERSCAN_CUTOFF",g_safeArea<100?1:0);
  SetEnvInt("REX_PRESENT_DITHER",g_dither);
  setenv("REX_PRESENT_EFFECT","bilinear",1); // only effect in this build
+ SetEnvInt("REX_DRAW_RESOLUTION_SCALE_X",g_drawScale);
+ SetEnvInt("REX_DRAW_RESOLUTION_SCALE_Y",g_drawScale);
+ SetEnvInt("REX_RESOLUTION_SCALE",g_drawScale);
+ SetEnvInt("REX_ANISOTROPIC_OVERRIDE",g_aniso);
+ SetEnvInt("REX_SDL_HIGH_PIXEL_DENSITY",1);
  SetEnvInt("REX_AUDIO_MUTE",g_mute);
  SetEnvInt("REX_HID_RUMBLE_ENABLED",g_rumble);
  SetEnvInt("REX_SHOW_FPS_COUNTER",g_fpsCounter);
@@ -415,7 +438,7 @@ static void EnsureFolders(void){
  NSString*iso=FindISO();
  unsigned long long isoSize=0;
  if(iso)isoSize=[fm attributesOfItemAtPath:[Docs() stringByAppendingPathComponent:iso] error:nil].fileSize;
- NSString*line=[NSString stringWithFormat:@"[%@] UFC 3 build 41 launch | device=%@ iOS=%@ | iso=%@ (%llu bytes) | docs=%@\n",
+ NSString*line=[NSString stringWithFormat:@"[%@] UFC 3 build 42 launch | device=%@ iOS=%@ | iso=%@ (%llu bytes) | docs=%@\n",
   [df stringFromDate:NSDate.date],UIDevice.currentDevice.model,
   UIDevice.currentDevice.systemVersion,iso?:@"(none)",isoSize,Docs()];
  NSString*logPath=[logs stringByAppendingPathComponent:@"launch.log"];
@@ -850,13 +873,13 @@ static BOOL ExtractZip(NSString*zipPath,NSString*destDir,NSString**err,
  }@catch(NSException*e){}
  if(tail.length<22){*err=@"อ่านไฟล์ zip ไม่ได้";[h closeFile];return NO;}
  uint64_t entries=0,cdSize=0,cdOffset=0,recPos=0;int need64=0;
- long at=UFC41ZipFindEOCD(tail.bytes,tail.length,fileSize,
+ long at=UFC41ZipFindEOCD((const uint8_t*)tail.bytes,tail.length,fileSize,
                           &entries,&cdSize,&cdOffset,&need64,&recPos);
  if(at<0){*err=@"ไฟล์นี้ไม่ใช่ zip ที่สมบูรณ์ (ไม่พบสารบัญไฟล์)";[h closeFile];return NO;}
  if(need64){
   NSData*rec=nil;
   @try{[h seekToFileOffset:recPos];rec=[h readDataOfLength:56];}@catch(NSException*e){}
-  if(rec.length<56||!UFC41ZipParse64Record(rec.bytes,rec.length,&entries,&cdSize,&cdOffset)){
+  if(rec.length<56||!UFC41ZipParse64Record((const uint8_t*)rec.bytes,rec.length,&entries,&cdSize,&cdOffset)){
    *err=@"ไฟล์ zip64 เสียหาย";[h closeFile];return NO;}}
  if(entries>20000){*err=@"ไฟล์ zip มีไฟล์มากผิดปกติ (เกิน 20,000 ไฟล์)";[h closeFile];return NO;}
  if(cdSize>64ULL*1024*1024||cdOffset+cdSize>fileSize){
@@ -867,7 +890,7 @@ static BOOL ExtractZip(NSString*zipPath,NSString*destDir,NSString**err,
  if(cd.length<cdSize){*err=@"อ่านสารบัญไฟล์ zip ไม่ครบ";[h closeFile];return NO;}
  NSMutableArray*list=[NSMutableArray array];
  ZipCollectCtx collect;collect.entries=list;collect.failed=0;
- if(!UFC41ZipParseCD(cd.bytes,cd.length,ZipCollect,&collect)||collect.failed){
+ if(!UFC41ZipParseCD((const uint8_t*)cd.bytes,cd.length,ZipCollect,&collect)||collect.failed){
   *err=@"สารบัญไฟล์ zip เสียหาย";[h closeFile];return NO;}
  unsigned long long totalUncomp=0;
  for(NSDictionary*e in list){
@@ -920,7 +943,7 @@ static BOOL ExtractZip(NSString*zipPath,NSString*destDir,NSString**err,
   NSData*hdr=nil;
   @try{[h seekToFileOffset:localOffset];hdr=[h readDataOfLength:30];}
   @catch(NSException*ex){}
-  long dataOff=hdr.length>=30?UFC41ZipLocalDataOffset(hdr.bytes,hdr.length):-1;
+  long dataOff=hdr.length>=30?UFC41ZipLocalDataOffset((const uint8_t*)hdr.bytes,hdr.length):-1;
   if(dataOff<0){
    *err=[NSString stringWithFormat:@"ไฟล์ zip เสียหายที่ %@",name];
    [h closeFile];[fm removeItemAtPath:destDir error:nil];return NO;}
@@ -1078,7 +1101,7 @@ static int IsoExtractFile(NSString*isoPath,NSString*relPath,NSString*destPath){
  uint32_t sector=g_isoRootSector,size=g_isoRootSize;
  NSArray*comps=[relPath componentsSeparatedByString:@"/"];
  for(NSUInteger c=0;c<comps.count;c++){
-  NSDictionary*entry=IsoListDir(sector,size)[comps[c].lowercaseString];
+  NSDictionary*entry=IsoListDir(sector,size)[((NSString*)comps[c]).lowercaseString];
   if(!entry)return 0;
   sector=[entry[@"sector"] unsignedIntValue];
   size=[entry[@"size"] unsignedIntValue];
@@ -1231,7 +1254,7 @@ static NSString* ModSetSignature(NSArray*mods){
    [seed appendFormat:@"%@:%llu:%lld;",rel,attrs.fileSize,
     (long long)attrs.fileModificationDate.timeIntervalSince1970];}}
  NSData*data=[seed dataUsingEncoding:NSUTF8StringEncoding];
- const uint8_t*bytes=data.bytes;
+ const uint8_t*bytes=(const uint8_t*)data.bytes;
  for(NSUInteger i=0;i<data.length;i++){hash^=bytes[i];hash*=1099511628211ULL;}
  return [NSString stringWithFormat:@"%llx",(unsigned long long)hash];}
 static BOOL ApplyAllMods(NSString*assets,NSString*isoPath){
@@ -1439,6 +1462,8 @@ static BOOL ApplyAllMods(NSString*assets,NSString*isoPath){
  if([self.fpsBtns containsObject:b])g_fps=v;
  else if([self.resBtns containsObject:b])g_res=v;
  else if([k isEqualToString:@"fxaa"])g_fxaa=v;
+ else if([k isEqualToString:@"drawscale"])g_drawScale=v;
+ else if([k isEqualToString:@"aniso"])g_aniso=v;
  else if([k isEqualToString:@"letterbox"])g_letterbox=v;
  else if([k isEqualToString:@"safe"])g_safeArea=v;
  else if([k isEqualToString:@"thai"])g_thai=v;
@@ -1540,7 +1565,7 @@ static BOOL ApplyAllMods(NSString*assets,NSString*isoPath){
  icon.layer.cornerRadius=12;icon.translatesAutoresizingMaskIntoConstraints=NO;
  UILabel*title=[self lab:@"UFC Undisputed 3" s:24 b:YES col:UIColor.whiteColor];
  title.adjustsFontSizeToFitWidth=YES;title.minimumScaleFactor=.7;
- UILabel*ver=[self lab:@"เวอร์ชัน 1.5 build 41" s:13 b:NO col:C(.82,.70,.72,1)];
+ UILabel*ver=[self lab:@"เวอร์ชัน 1.5 build 42" s:13 b:NO col:C(.82,.70,.72,1)];
  self.status=[self lab:@"" s:13 b:NO col:C(.90,.82,.84,1)];
  self.status.numberOfLines=0;self.status.lineBreakMode=NSLineBreakByWordWrapping;self.status.adjustsFontSizeToFitWidth=YES;self.status.minimumScaleFactor=.75;
  UIButton*sel=[self btn:@"นำเข้า ISO" s:14];self.importBtn=sel;
@@ -1640,7 +1665,7 @@ static BOOL ApplyAllMods(NSString*assets,NSString*isoPath){
   [scroll.topAnchor constraintEqualToAnchor:tabs.bottomAnchor constant:10],
   [scroll.bottomAnchor constraintEqualToAnchor:g.bottomAnchor constant:-12]]];
  // controls
- UIStackView*fps=[self segment:@[@"20",@"24",@"30",@"60"] tags:@[@20,@24,@30,@60] width:230 selected:(g_fps==20?0:(g_fps==24?1:(g_fps==30?2:3)))];
+ UIStackView*fps=[self segment:@[@"30",@"60"] tags:@[@30,@60] width:150 selected:(g_fps==30?0:1)];
  self.fpsBtns=[NSMutableArray arrayWithArray:fps.arrangedSubviews];
  UIStackView*res=[self segment:@[@"448p",@"512p",@"576p",@"640p",@"720p"] tags:@[@448,@512,@576,@640,@720] width:330 selected:(g_res==448?0:(g_res==512?1:(g_res==576?2:(g_res==640?3:4))))];
  self.resBtns=[NSMutableArray arrayWithArray:res.arrangedSubviews];
@@ -1651,8 +1676,10 @@ static BOOL ApplyAllMods(NSString*assets,NSString*isoPath){
  [save2 addTarget:self action:@selector(backupSave) forControlEvents:UIControlEventTouchUpInside];
  // tab row definitions: title, description, control
  NSArray*tabDefs=@[
-  @[@[@"เฟรมเรตเกม",@"ตั้งอัตรารีเฟรชของเครื่องเกมจำลอง 60 ลื่นกว่าแต่ร้อนเร็ว",fps],
+  @[@[@"เฟรมเรตเกม",@"60 คือความเร็วจริงของเกมเดิม ต่ำกว่า 60 เกมจะช้าลงทั้งเกม ไม่ใช่แค่เฟรมตก",fps],
     @[@"ความละเอียดฉาก",@"มีผลกับความลื่นมากที่สุด ยิ่งต่ำยิ่งลื่นและเย็น แต่ฉากเบลอขึ้น",res],
+    @[@"ความละเอียดภายใน",@"2x คมกว่าเดิมมากแต่เครื่องร้อนและเสี่ยงเด้ง ค่าเงียบเดิมของตัวพอร์ตคือ 2x Build 42 ตั้ง 1x ให้ 60 เฟรมนิ่งก่อน",[self segment:@[@"1x",@"2x"] tags:@[@1,@2] width:150 selected:(g_drawScale==2?1:0) key:@"drawscale"]],
+    @[@"กรองพื้นผิวเอียง",@"พื้นเวทีและผิวที่มองเอียงคมขึ้น แลกกับแรงเครื่องเล็กน้อย",[self segment:@[@"เดิม",@"4x",@"8x",@"16x"] tags:@[@-1,@3,@4,@5] width:260 selected:(g_aniso==-1?0:(g_aniso==3?1:(g_aniso==4?2:3))) key:@"aniso"]],
     @[@"ซิงก์จอ",@"รอจอวาดเสร็จก่อนส่งเฟรมใหม่ ภาพไม่ฉีกแต่หน่วงขึ้นเล็กน้อย",[self sw:g_vsync key:@"vsync"]],
     @[@"ลดรอยหยัก FXAA",@"ขอบวัตถุเรียบขึ้น แต่ภาพนุ่มลงเล็กน้อย",[self segment:@[@"ปิด",@"FXAA",@"FXAA สูง"] tags:@[@0,@1,@2] width:240 selected:g_fxaa key:@"fxaa"]],
     @[@"ลดรอยหยัก MSAA 2x",@"ขอบในฉากเรียบขึ้นแบบดั้งเดิมของเครื่องเกม ปิดแล้วลื่นขึ้น",[self sw:g_msaa key:@"msaa"]],
@@ -2142,7 +2169,7 @@ static BOOL ApplyAllMods(NSString*assets,NSString*isoPath){
  setenv("REX_CACHE_PATH",cache.UTF8String,1);
  setenv("XDG_CACHE_HOME",cache.UTF8String,1);
  setenv("MVK_CONFIG_LOG_LEVEL","1",1);
- LogLine([NSString stringWithFormat:@"play: env set fps=%d res=%d vsync=%d fxaa=%d msaa=%d letterbox=%d safe=%d mute=%d rumble=%d thai=%d, signalling engine start",g_fps,g_res,g_vsync,g_fxaa,g_msaa,g_letterbox,g_safeArea,g_mute,g_rumble,g_thai]);
+ LogLine([NSString stringWithFormat:@"play: env set fps=%d res=%d scale=%d aniso=%d vsync=%d fxaa=%d msaa=%d letterbox=%d safe=%d mute=%d rumble=%d thai=%d, signalling engine start",g_fps,g_res,g_drawScale,g_aniso,g_vsync,g_fxaa,g_msaa,g_letterbox,g_safeArea,g_mute,g_rumble,g_thai]);
  // Let UIKit finish removing the launcher window, then release the
  // engine. The main runloop is being pumped in ufc_launcher_wait, so
  // this delayed block runs while the engine thread still waits.
