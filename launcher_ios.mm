@@ -2240,7 +2240,7 @@ static BOOL ApplyAllMods(NSString*assets,NSString*isoPath){
    LogLine(@"play: no ISO, abort");g_playing=NO;return;}
   self.status.text=@"กำลังติดตั้งไฟล์เกมครั้งแรก\nรอสักครู่ อย่าปิดแอป"; self.playBtn.enabled=NO;
   self.importProgress.hidden=NO;self.importProgress.progress=0;
-  __weak typeof(self)weakSelf=self;
+  __unsafe_unretained typeof(self)weakSelf=self;
   g_installProgress=^(float frac){
    weakSelf.importProgress.progress=frac;
    weakSelf.status.text=[NSString stringWithFormat:
