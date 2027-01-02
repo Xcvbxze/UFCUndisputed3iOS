@@ -9,6 +9,7 @@ static int g_vsync=1,g_fxaa=0,g_msaa=0,g_letterbox=1,g_safeArea=100,g_dither=0;
 static int g_mute=0,g_rumble=1,g_fpsCounter=0,g_thai=1;
 static int g_asyncShader=0,g_storeShaders=1,g_skipIncomplete=0,g_depthConvert=0;
 static BOOL g_settingsLoaded=NO;
+static BOOL g_importing=NO; // Build 40: one import at a time, Play locked during it
 static void LoadSettings(void){
  if(g_settingsLoaded)return; g_settingsLoaded=YES;
  NSUserDefaults*d=NSUserDefaults.standardUserDefaults;
@@ -77,6 +78,7 @@ static NSString* FindISO(void){
    attributesOfItemAtPath:[Docs() stringByAppendingPathComponent:f] error:nil].fileSize;
   if(sz>bestSize){bestSize=sz;best=f;}}
  return best;}
+static void LogLine(NSString*msg);
 // Build 27: like other ports, create Documents/logs and Documents/user on
 // launch and write a launch log into logs/ (visible in Files app).
 static BOOL g_foldersReady=NO;
@@ -106,6 +108,24 @@ static void EnsureFolders(void){
  setenv("REX_USER_DATA_ROOT",user.UTF8String,1);
  setenv("REX_GPU_BACKEND","vulkan",1);
  setenv("XDG_CACHE_HOME",cache.UTF8String,1);
+ // Build 40: a killed import used to leave a multi-GB .importing file
+ // (and, with the old Import-mode picker, a second full copy in Inbox)
+ // eating disk forever. Clean both at launch; a live import never runs
+ // before EnsureFolders, so nothing here can delete an in-progress copy.
+ for(NSString*f in [fm contentsOfDirectoryAtPath:Docs() error:nil])
+  if([f.lowercaseString hasSuffix:@".importing"]||[f.lowercaseString hasSuffix:@".iso.old"]){
+   NSString*lp=[Docs() stringByAppendingPathComponent:f];
+   LogLine([NSString stringWithFormat:@"cleanup: removing leftover %@ (%llu bytes)",f,
+    [fm attributesOfItemAtPath:lp error:nil].fileSize]);
+   [fm removeItemAtPath:lp error:nil];}
+ NSString*inbox=[Docs() stringByAppendingPathComponent:@"Inbox"];
+ for(NSString*f in [fm contentsOfDirectoryAtPath:inbox error:nil]){
+  NSString*low=f.lowercaseString;
+  if([low hasSuffix:@".iso"]||[low hasSuffix:@".img"]||[low hasSuffix:@".importing"]){
+   NSString*lp=[inbox stringByAppendingPathComponent:f];
+   LogLine([NSString stringWithFormat:@"cleanup: removing picker Inbox copy %@ (%llu bytes)",f,
+    [fm attributesOfItemAtPath:lp error:nil].fileSize]);
+   [fm removeItemAtPath:lp error:nil];}}
  ApplySettingsEnv();
  setenv("MVK_CONFIG_LOG_LEVEL","1",1);
  NSDateFormatter*df=[NSDateFormatter new];
@@ -113,7 +133,7 @@ static void EnsureFolders(void){
  NSString*iso=FindISO();
  unsigned long long isoSize=0;
  if(iso)isoSize=[fm attributesOfItemAtPath:[Docs() stringByAppendingPathComponent:iso] error:nil].fileSize;
- NSString*line=[NSString stringWithFormat:@"[%@] UFC 3 build 39 launch | device=%@ iOS=%@ | iso=%@ (%llu bytes) | docs=%@\n",
+ NSString*line=[NSString stringWithFormat:@"[%@] UFC 3 build 40 launch | device=%@ iOS=%@ | iso=%@ (%llu bytes) | docs=%@\n",
   [df stringFromDate:NSDate.date],UIDevice.currentDevice.model,
   UIDevice.currentDevice.systemVersion,iso?:@"(none)",isoSize,Docs()];
  NSString*logPath=[logs stringByAppendingPathComponent:@"launch.log"];
@@ -332,7 +352,8 @@ static BOOL OverlayMods(NSString*modsIn,NSString*assets){
  return failed==0&&copied>0;}
 @interface UFCLauncherVC:UIViewController<UIDocumentPickerDelegate>
 @property(nonatomic,strong)UILabel*status,*modsValue;
-@property(nonatomic,strong)UIButton*playBtn;
+@property(nonatomic,strong)UIButton*playBtn,*importBtn;
+@property(nonatomic,strong)UIProgressView*importProgress;
 @property(nonatomic,strong)NSMutableArray<UIButton*>*fpsBtns,*resBtns,*presetBtns,*tabBtns;
 @property(nonatomic,strong)NSMutableArray<UIStackView*>*tabStacks;
 @property(nonatomic,strong)CAGradientLayer*gradient;
@@ -462,6 +483,7 @@ static BOOL OverlayMods(NSString*modsIn,NSString*assets){
   [ctl.centerYAnchor constraintEqualToAnchor:v.centerYAnchor]]];
  return v;}
 -(void)refresh{
+ if(g_importing){self.playBtn.enabled=NO;self.importBtn.enabled=NO;return;}
  NSString*iso=FindISO();
  self.status.text=iso?[NSString stringWithFormat:@"เครื่องเย็น พร้อมเล่น\nไฟล์เกม: %@",iso]
                      :@"ยังไม่มีไฟล์เกม\nเลือกไฟล์ ISO เพื่อเริ่มเล่น";
@@ -491,11 +513,14 @@ static BOOL OverlayMods(NSString*modsIn,NSString*assets){
  icon.layer.cornerRadius=12;icon.translatesAutoresizingMaskIntoConstraints=NO;
  UILabel*title=[self lab:@"UFC Undisputed 3" s:24 b:YES col:UIColor.whiteColor];
  title.adjustsFontSizeToFitWidth=YES;title.minimumScaleFactor=.7;
- UILabel*ver=[self lab:@"เวอร์ชัน 1.5 build 39" s:13 b:NO col:C(.82,.70,.72,1)];
+ UILabel*ver=[self lab:@"เวอร์ชัน 1.5 build 40" s:13 b:NO col:C(.82,.70,.72,1)];
  self.status=[self lab:@"" s:13 b:NO col:C(.90,.82,.84,1)];
  self.status.numberOfLines=0;self.status.lineBreakMode=NSLineBreakByWordWrapping;self.status.adjustsFontSizeToFitWidth=YES;self.status.minimumScaleFactor=.75;
- UIButton*sel=[self btn:@"นำเข้า ISO" s:14];
+ UIButton*sel=[self btn:@"นำเข้า ISO" s:14];self.importBtn=sel;
  [sel addTarget:self action:@selector(selectISO) forControlEvents:UIControlEventTouchUpInside];
+ self.importProgress=[[UIProgressView alloc]initWithProgressViewStyle:UIProgressViewStyleDefault];
+ self.importProgress.progressTintColor=Accent();self.importProgress.trackTintColor=Track();
+ self.importProgress.hidden=YES;self.importProgress.translatesAutoresizingMaskIntoConstraints=NO;
  UILabel*credit=[self lab:@"Credit: JoJo" s:13 b:YES col:Accent()];
  credit.textAlignment=NSTextAlignmentLeft;
  self.playBtn=[self btn:@"เล่น" s:20];
@@ -510,7 +535,7 @@ static BOOL OverlayMods(NSString*modsIn,NSString*assets){
  bottom.distribution=UIStackViewDistributionFillEqually;bottom.spacing=10;
  bottom.translatesAutoresizingMaskIntoConstraints=NO;
  [bottom addArrangedSubview:save];[bottom addArrangedSubview:log];
- for(UIView*v in @[icon,title,ver,self.status,sel,credit,self.playBtn,bottom])[left addSubview:v];
+ for(UIView*v in @[icon,title,ver,self.status,sel,self.importProgress,credit,self.playBtn,bottom])[left addSubview:v];
  [NSLayoutConstraint activateConstraints:@[
   [left.leadingAnchor constraintEqualToAnchor:g.leadingAnchor constant:16],
   [left.topAnchor constraintEqualToAnchor:g.topAnchor constant:12],
@@ -537,6 +562,10 @@ static BOOL OverlayMods(NSString*modsIn,NSString*assets){
   [sel.trailingAnchor constraintEqualToAnchor:left.trailingAnchor],
   [sel.heightAnchor constraintEqualToConstant:40],
   [sel.topAnchor constraintEqualToAnchor:self.status.bottomAnchor constant:10],
+  [self.importProgress.leadingAnchor constraintEqualToAnchor:left.leadingAnchor],
+  [self.importProgress.trailingAnchor constraintEqualToAnchor:left.trailingAnchor],
+  [self.importProgress.topAnchor constraintEqualToAnchor:sel.bottomAnchor constant:8],
+  [self.importProgress.heightAnchor constraintEqualToConstant:6],
   [self.playBtn.leadingAnchor constraintEqualToAnchor:left.leadingAnchor],
   [self.playBtn.trailingAnchor constraintEqualToAnchor:left.trailingAnchor],
   [self.playBtn.heightAnchor constraintEqualToConstant:56],
@@ -628,35 +657,145 @@ static BOOL OverlayMods(NSString*modsIn,NSString*assets){
  [self tabTap:self.tabBtns[0]];
  [self refresh];}
 -(void)selectISO{
+ if(g_importing){LogLine(@"import: ignored, already importing");return;}
+ // Build 40: Open mode, not Import mode. Import mode made iOS copy the
+ // whole ~7.8 GB file into Documents/Inbox first, then we copied it
+ // again to its final name: double disk use, double time, and the Inbox
+ // copy was never deleted. Open mode hands us the original file and we
+ // chunk-copy it ourselves with progress.
  UIDocumentPickerViewController*pk=[[UIDocumentPickerViewController alloc]
-  initWithDocumentTypes:@[@"public.data"] inMode:UIDocumentPickerModeImport];
+  initWithDocumentTypes:@[@"public.data"] inMode:UIDocumentPickerModeOpen];
  pk.delegate=self;[self presentViewController:pk animated:YES completion:nil];}
 -(void)documentPicker:(UIDocumentPickerViewController*)c didPickDocumentsAtURLs:(NSArray<NSURL*>*)urls{
  NSURL*u=urls.firstObject;if(!u)return;
- // Copying ~7.8 GB synchronously on the main thread freezes the UI and
- // iOS watchdog-kills the app (looks like a black screen / crash).
- // Copy on a background queue to a temp name; only swap on success so a
- // failed import never deletes a working ISO. Errors are shown+logged.
- self.status.text=@"กำลังนำเข้าไฟล์เกม\nรอสักครู่ อย่าปิดแอป"; self.playBtn.enabled=NO;
+ if(g_importing){LogLine(@"import: ignored, already importing");return;}
+ NSString*name=u.lastPathComponent?:@"(unknown)";
+ NSString*low=name.lowercaseString;
+ LogLine([NSString stringWithFormat:@"import: picked %@",name]);
+ if(!([low hasSuffix:@".iso"]||[low hasSuffix:@".img"])){
+  LogLine(@"import: rejected, not .iso/.img");
+  self.status.text=@"ไฟล์นี้ไม่ใช่ไฟล์เกม\nเลือกไฟล์ .iso หรือ .img เท่านั้น";return;}
+ g_importing=YES;
+ self.playBtn.enabled=NO;self.importBtn.enabled=NO;
+ self.importProgress.hidden=NO;self.importProgress.progress=0;
+ self.status.text=@"กำลังนำเข้าไฟล์เกม 0%\nอย่าปิดแอป";
+ __block UIBackgroundTaskIdentifier bgTask=
+  [UIApplication.sharedApplication beginBackgroundTaskWithName:@"ufc3-iso-import"
+   expirationHandler:^{LogLine(@"import: background time expired");}];
  dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
-  BOOL sc=[u startAccessingSecurityScopedResource];
+  NSFileManager*fm=NSFileManager.defaultManager;
   NSString*dest=[Docs() stringByAppendingPathComponent:@"UFC Undisputed 3.iso"];
   NSString*tmp=[dest stringByAppendingString:@".importing"];
-  NSFileManager*fm=NSFileManager.defaultManager;
-  [fm removeItemAtPath:tmp error:nil];
-  NSError*err=nil;
-  BOOL ok=[fm copyItemAtPath:u.path toPath:tmp error:&err];
+  NSString*backup=[dest stringByAppendingString:@".old"];
+  NSString*err=nil; BOOL ok=NO;
+  BOOL sc=[u startAccessingSecurityScopedResource];
+  LogLine([NSString stringWithFormat:@"import: security-scoped access=%d",sc]);
+  unsigned long long srcSize=[fm attributesOfItemAtPath:u.path error:nil].fileSize;
+  NSDictionary*fs=[fm attributesOfFileSystemForPath:Docs() error:nil];
+  unsigned long long freeSpace=[fs[NSFileSystemFreeSize] unsignedLongLongValue];
+  NSString*prevISO=FindISO();
+  unsigned long long prevSize=prevISO?
+   [fm attributesOfItemAtPath:[Docs() stringByAppendingPathComponent:prevISO] error:nil].fileSize:0;
+  LogLine([NSString stringWithFormat:@"import: source=%@ size=%llu free=%llu previous=%@ (%llu bytes)",
+   name,srcSize,freeSpace,prevISO?:@"(none)",prevSize]);
+  if(srcSize<100ULL*1024*1024)
+   err=@"ไฟล์เล็กผิดปกติ อาจไม่ใช่ไฟล์เกม UFC";
+  else if(srcSize>16ULL*1024*1024*1024)
+   err=@"ไฟล์ใหญ่ผิดปกติ อาจไม่ใช่ไฟล์เกม UFC";
+  else if(freeSpace<srcSize+256ULL*1024*1024)
+   err=[NSString stringWithFormat:@"พื้นที่เครื่องเหลือ %.1f GB ต้องว่างอย่างน้อย %.1f GB สำหรับนำเข้าไฟล์เกม",
+    freeSpace/1073741824.0,(srcSize+256ULL*1024*1024)/1073741824.0];
+  if(!err){
+   if([fm fileExistsAtPath:tmp]){
+    LogLine(@"import: removing stale .importing before copy");
+    [fm removeItemAtPath:tmp error:nil];}
+   if(![fm createFileAtPath:tmp contents:nil attributes:nil])
+    err=@"สร้างไฟล์ชั่วคราวไม่ได้ พื้นที่อาจเต็ม";}
+  NSFileHandle*inH=nil,*outH=nil;
+  unsigned long long copied=0;
+  if(!err){
+   inH=[NSFileHandle fileHandleForReadingAtPath:u.path];
+   outH=[NSFileHandle fileHandleForWritingAtPath:tmp];
+   if(!inH||!outH)err=@"เปิดไฟล์ต้นทางหรือไฟล์ชั่วคราวไม่ได้ (ถ้าไฟล์อยู่บน iCloud ให้ดาวน์โหลดลงเครื่องในแอปไฟล์ก่อน)";}
+  if(!err){
+   LogLine(@"import: chunk copy start (1 MB chunks, background queue)");
+   int lastPct=-1,lastLogged=-10;
+   @try{
+    while(copied<srcSize){
+     @autoreleasepool{
+      unsigned long long remain=srcSize-copied;
+      NSUInteger chunk=(NSUInteger)MIN(remain,1024ULL*1024);
+      NSData*data=[inH readDataOfLength:chunk];
+      if(data.length==0){err=@"อ่านไฟล์ต้นทางไม่ครบ ไฟล์อาจเสียหายหรือยังดาวน์โหลดจาก iCloud ไม่เสร็จ";break;}
+      [outH writeData:data];
+      copied+=data.length;
+      int pct=(int)(copied*100/srcSize);
+      if(pct>=lastLogged+10){lastLogged=pct;
+       LogLine([NSString stringWithFormat:@"import: progress %d%% (%llu/%llu bytes)",pct,copied,srcSize]);}
+      if(pct!=lastPct){lastPct=pct;
+       float frac=(float)copied/(float)srcSize;
+       dispatch_async(dispatch_get_main_queue(),^{
+        self.importProgress.progress=frac;
+        self.status.text=[NSString stringWithFormat:@"กำลังนำเข้าไฟล์เกม %d%%\nอย่าปิดแอป",pct];});}}}}
+   @catch(NSException*e){
+    err=[NSString stringWithFormat:@"คัดลอกไฟล์ไม่ได้: %@ (พื้นที่เครื่องอาจเต็ม)",e.reason];
+    LogLine([NSString stringWithFormat:@"import: copy exception %@",e.reason]);}}
+  @try{[outH synchronizeFile];}@catch(NSException*e){}
+  @try{[inH closeFile];}@catch(NSException*e){}
+  @try{[outH closeFile];}@catch(NSException*e){}
   if(sc)[u stopAccessingSecurityScopedResource];
-  if(ok){[fm removeItemAtPath:dest error:nil];
-   ok=[fm moveItemAtPath:tmp toPath:dest error:&err];}
-  unsigned long long sz=ok?[fm attributesOfItemAtPath:dest error:nil].fileSize:0;
-  LogLine([NSString stringWithFormat:@"import: ok=%d size=%llu error=%@",
-   ok,sz,err.localizedDescription?:@"(none)"]);
+  unsigned long long tmpSize=[fm attributesOfItemAtPath:tmp error:nil].fileSize;
+  LogLine([NSString stringWithFormat:@"import: copy done copied=%llu tmpSize=%llu sourceSize=%llu error=%@",
+   copied,tmpSize,srcSize,err?:@"(none)"]);
+  if(!err&&(copied!=srcSize||tmpSize!=srcSize))
+   err=@"คัดลอกไฟล์ไม่ครบ ขนาดไฟล์ไม่ตรงต้นทาง";
+  if(err){
+   // Old ISO is untouched: only the temp file goes away.
+   [fm removeItemAtPath:tmp error:nil];
+   LogLine(@"import: failed, temp removed, previous ISO kept");}
+  else{
+   // Swap only after the copy is verified complete. The old file is
+   // renamed aside first and restored if the swap itself fails.
+   [fm removeItemAtPath:backup error:nil];
+   BOOL hadDest=[fm fileExistsAtPath:dest];
+   NSError*merr=nil;
+   if(hadDest&&![fm moveItemAtPath:dest toPath:backup error:&merr])
+    err=[NSString stringWithFormat:@"ย้ายไฟล์เกมเก่าไม่ได้: %@",merr.localizedDescription];
+   if(!err&&![fm moveItemAtPath:tmp toPath:dest error:&merr]){
+    err=[NSString stringWithFormat:@"วางไฟล์เกมใหม่ไม่ได้: %@",merr.localizedDescription];
+    if(hadDest)[fm moveItemAtPath:backup toPath:dest error:nil];
+    [fm removeItemAtPath:tmp error:nil];}
+   if(!err){
+    ok=YES;
+    [fm removeItemAtPath:backup error:nil];
+    LogLine([NSString stringWithFormat:@"import: swapped in %@ (%llu bytes)",dest.lastPathComponent,srcSize]);
+    // Remove other game candidates so FindISO can never pick a stale
+    // rom.img over the file Jo just imported.
+    for(NSString*f in [fm contentsOfDirectoryAtPath:Docs() error:nil]){
+     NSString*fl=f.lowercaseString;
+     if(([fl hasSuffix:@".iso"]||[fl hasSuffix:@".img"])&&
+        ![f isEqualToString:dest.lastPathComponent]){
+      LogLine([NSString stringWithFormat:@"import: removing other game file %@",f]);
+      [fm removeItemAtPath:[Docs() stringByAppendingPathComponent:f] error:nil];}}
+    // A different-sized game means the extracted assets are stale:
+    // drop the install marker so Play re-extracts from the new file.
+    if(prevSize&&prevSize!=srcSize){
+     NSString*marker=[[Docs() stringByAppendingPathComponent:@"assets"]
+      stringByAppendingPathComponent:@".ufc3-installed"];
+     [fm removeItemAtPath:marker error:nil];
+     LogLine(@"import: game size changed, install marker removed for re-extract");}}}
+  if(bgTask!=UIBackgroundTaskInvalid){
+   [UIApplication.sharedApplication endBackgroundTask:bgTask];
+   bgTask=UIBackgroundTaskInvalid;}
+  LogLine([NSString stringWithFormat:@"import: finished ok=%d error=%@",ok,err?:@"(none)"]);
   dispatch_async(dispatch_get_main_queue(),^{
+   g_importing=NO;
+   self.importProgress.hidden=YES;self.importBtn.enabled=YES;
    if(ok)[self refresh];
    else{self.status.text=[NSString stringWithFormat:@"นำเข้าไฟล์เกมไม่สำเร็จ\n%@",
-     err.localizedDescription?:@"ไฟล์อาจเสียหายหรือพื้นที่เต็ม"];
-    self.playBtn.enabled=FindISO()!=nil;}});});}
+     err?:@"ไฟล์อาจเสียหายหรือพื้นที่เต็ม"];
+    self.playBtn.enabled=FindISO()!=nil;
+    self.playBtn.alpha=self.playBtn.enabled?1:.45;}});});}
 -(void)shareItems:(NSArray*)items{
  [self presentViewController:[[UIActivityViewController alloc]
   initWithActivityItems:items applicationActivities:nil] animated:YES completion:nil];}
@@ -678,6 +817,8 @@ static BOOL OverlayMods(NSString*modsIn,NSString*assets){
  if(!items.count)[items addObject:@"ยังไม่มีไฟล์เซฟ"];
  [self shareItems:items];}
 -(void)play{
+ if(g_importing){LogLine(@"play: ignored, ISO import in progress");
+  self.status.text=@"กำลังนำเข้าไฟล์เกม\nรอให้เสร็จก่อนกดเล่น";return;}
  static BOOL g_playing=NO; if(g_playing){LogLine(@"play: ignored, already in progress");return;} g_playing=YES;
  LogLine(@"play: pressed");
  NSString*iso=FindISO(); NSString*assets=[Docs() stringByAppendingPathComponent:@"assets"];
