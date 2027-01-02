@@ -1,6 +1,9 @@
 #import <UIKit/UIKit.h>
 #include <dispatch/dispatch.h>
 #include <stdlib.h>
+#include <copyfile.h> // Build 43: APFS clone import (near-zero extra space)
+#include <errno.h>
+#include <string.h>
 // === UFC41 INFLATE/ZIP CORE BEGIN ===
 // Build 41: own ZIP + raw DEFLATE reader for mod import. No external
 // library: the app has no unzip API and linking libz would need build
@@ -438,7 +441,7 @@ static void EnsureFolders(void){
  NSString*iso=FindISO();
  unsigned long long isoSize=0;
  if(iso)isoSize=[fm attributesOfItemAtPath:[Docs() stringByAppendingPathComponent:iso] error:nil].fileSize;
- NSString*line=[NSString stringWithFormat:@"[%@] UFC 3 build 42 launch | device=%@ iOS=%@ | iso=%@ (%llu bytes) | docs=%@\n",
+ NSString*line=[NSString stringWithFormat:@"[%@] UFC 3 build 43 launch | device=%@ iOS=%@ | iso=%@ (%llu bytes) | docs=%@\n",
   [df stringFromDate:NSDate.date],UIDevice.currentDevice.model,
   UIDevice.currentDevice.systemVersion,iso?:@"(none)",isoSize,Docs()];
  NSString*logPath=[logs stringByAppendingPathComponent:@"launch.log"];
@@ -471,6 +474,30 @@ static NSString* ModsInfo(void); // Build 41 mod manager, defined below
 // launcher instead of crashing.
 static NSFileHandle* g_iso; static uint64_t g_base; static long g_files;
 static uint64_t g_isoSize; static NSString* g_installError;
+// Build 43 (Reborn 30.71 GB mod disc): the old fixed "7 GB free" check
+// and 16 GB import cap rejected the modded game, and a too-small free
+// space died mid-extraction. Now the XDVDFS tree is scanned first
+// (file count + total bytes, bounds-checked), free space is compared
+// against the REAL extracted size before a single byte is written,
+// progress is reported by bytes, and every refusal is a Thai message
+// with numbers instead of a silent crash. The engine still reads an
+// extracted folder (game_data_root); it cannot read the ISO directly,
+// so extraction stays, but import uses an APFS clone when possible so
+// the 30 GB file is not duplicated on disk.
+static long g_scanFiles; static uint64_t g_scanBytes;
+static uint64_t g_extractDone; static int g_extractPct;
+static void (^g_installProgress)(float)=nil;
+static unsigned long long FreeSpaceBytes(void){
+ NSDictionary*fs=[NSFileManager.defaultManager
+  attributesOfFileSystemForPath:Docs() error:nil];
+ return [fs[NSFileSystemFreeSize] unsignedLongLongValue];}
+static unsigned long long DirSizeBytes(NSString*path){
+ unsigned long long total=0;
+ NSDirectoryEnumerator*en=[NSFileManager.defaultManager enumeratorAtPath:path];
+ for(NSString*f in en)@autoreleasepool{
+  NSDictionary*a=[en fileAttributes];
+  if([a.fileType isEqualToString:NSFileTypeRegular])total+=a.fileSize;}
+ return total;}
 static void LogLine(NSString*msg){
  @try{
   NSString*logs=[Docs() stringByAppendingPathComponent:@"logs"];
@@ -543,9 +570,61 @@ static BOOL ExtractEntry(NSData*dir,NSUInteger off,NSString*dest,int depth){
    ok=NO;g_installError=[NSString stringWithFormat:@"เขียนไฟล์ %@ ไม่ได้: %@ (พื้นที่เครื่องอาจเต็ม)",name,e.reason];}
   @try{[out closeFile];}@catch(NSException*e){}
   if(!ok){if(!g_installError)g_installError=[NSString stringWithFormat:@"อ่านไฟล์ %@ จาก ISO ไม่ครบ",name];return NO;}
-  g_files++;
-  if(g_files%500==0)LogLine([NSString stringWithFormat:@"extract progress: %ld files",g_files]);}
+  g_files++; g_extractDone+=sz;
+  if(g_scanBytes&&g_installProgress){
+   int pct=(int)(g_extractDone*100/g_scanBytes);
+   if(pct!=g_extractPct){g_extractPct=pct;
+    void (^cb)(float)=g_installProgress; float frac=(float)pct/100.0f;
+    dispatch_async(dispatch_get_main_queue(),^{cb(frac);});}}
+  if(g_files%500==0){
+   LogLine([NSString stringWithFormat:@"extract progress: %ld files, %llu/%llu bytes, free=%llu",
+    g_files,g_extractDone,g_scanBytes,FreeSpaceBytes()]);
+   // Build 43: stop with a Thai message before the disk is 100% full
+   // (a full disk mid-write is what looked like a silent crash).
+   if(FreeSpaceBytes()<256ULL*1024*1024){
+    g_installError=@"พื้นที่เครื่องเต็มระหว่างแตกไฟล์เกม เคลียร์พื้นที่แล้วกดเล่นอีกครั้ง";
+    return NO;}}}
  if(right&&(NSUInteger)right*4!=off)return ExtractEntry(dir,right*4,dest,depth+1);
+ return YES;}}
+// Build 43: read-only walk of the XDVDFS tree mirroring ExtractDir/
+// ExtractEntry, summing file sizes so InstallGame can refuse early
+// with exact numbers. Same bounds checks as extraction.
+static BOOL ScanEntry(NSData*dir,NSUInteger off,int depth);
+static BOOL ScanDir(uint32_t sector,uint32_t size,int depth){
+ if(depth>32||size==0||size>64*1024*1024){g_installError=@"โครงสร้างไฟล์ ISO ผิดปกติ";return NO;}
+ uint64_t pos=g_base+(uint64_t)sector*2048;
+ if(pos+size>g_isoSize){g_installError=@"ไฟล์ ISO ไม่ครบหรือเสียหาย";return NO;}
+ NSData*dir=nil;
+ @try{[g_iso seekToFileOffset:pos];dir=[g_iso readDataOfLength:size];}
+ @catch(NSException*e){g_installError=[NSString stringWithFormat:@"อ่าน ISO ไม่ได้: %@",e.reason];return NO;}
+ if(dir.length<size){g_installError=@"อ่าน ISO ไม่ครบ ไฟล์อาจเสียหาย";return NO;}
+ if(dir.length<14)return YES;
+ return ScanEntry(dir,0,depth);}
+static BOOL ScanEntry(NSData*dir,NSUInteger off,int depth){
+ @autoreleasepool{
+ if(depth>64){g_installError=@"โครงสร้าง ISO ลึกผิดปกติ";return NO;}
+ if(off+14>dir.length)return YES;
+ uint16_t left,right; [dir getBytes:&left range:NSMakeRange(off,2)];
+ [dir getBytes:&right range:NSMakeRange(off+2,2)];
+ if(left==0xFFFF&&right==0xFFFF)return YES;
+ if(left&&(NSUInteger)left*4!=off)
+  if(!ScanEntry(dir,left*4,depth+1))return NO;
+ uint32_t sec=Rd32(dir,off+4), sz=Rd32(dir,off+8);
+ uint8_t attr,nlen; [dir getBytes:&attr range:NSMakeRange(off+12,1)];
+ [dir getBytes:&nlen range:NSMakeRange(off+13,1)];
+ if(nlen==0||off+14+nlen>dir.length)return YES;
+ NSString*name=[[NSString alloc]initWithData:[dir subdataWithRange:NSMakeRange(off+14,nlen)] encoding:NSUTF8StringEncoding];
+ if(!name.length||[name isEqualToString:@"."]||[name isEqualToString:@".."]||
+    [name rangeOfString:@"/"].location!=NSNotFound){
+  if(right&&(NSUInteger)right*4!=off)return ScanEntry(dir,right*4,depth+1);
+  return YES;}
+ if(attr&0x10){
+  if(sz&&!ScanDir(sec,sz,depth+1))return NO;}
+ else{
+  uint64_t pos=g_base+(uint64_t)sec*2048;
+  if(pos+sz>g_isoSize){g_installError=[NSString stringWithFormat:@"ไฟล์ %@ ใน ISO ไม่ครบ",name];return NO;}
+  g_scanFiles++; g_scanBytes+=sz;}
+ if(right&&(NSUInteger)right*4!=off)return ScanEntry(dir,right*4,depth+1);
  return YES;}}
 static BOOL InstallGame(NSString*isoPath,NSString*assets){
  g_installError=nil;
@@ -555,13 +634,11 @@ static BOOL InstallGame(NSString*isoPath,NSString*assets){
  g_isoSize=attrs.fileSize;
  LogLine([NSString stringWithFormat:@"install: iso size=%llu bytes",g_isoSize]);
  if(g_isoSize<100*1024*1024){g_installError=@"ไฟล์ ISO เล็กผิดปกติ อาจไม่ใช่ไฟล์เกม";return NO;}
- // Extracted game is ~6.5 GB; refuse early instead of dying mid-write.
- NSDictionary*fs=[fm attributesOfFileSystemForPath:Docs() error:nil];
- unsigned long long freeSpace=[fs[NSFileSystemFreeSize] unsignedLongLongValue];
- LogLine([NSString stringWithFormat:@"install: free space=%llu bytes",freeSpace]);
- if(freeSpace<7ULL*1024*1024*1024){
-  g_installError=[NSString stringWithFormat:@"พื้นที่เครื่องเหลือ %.1f GB ต้องใช้อย่างน้อย 7 GB สำหรับแตกไฟล์เกม",
-   freeSpace/1073741824.0];return NO;}
+ // Build 43: no fixed free-space guess (was 7 GB, sized for the
+ // 7.84 GB original). The real extracted size is scanned from the
+ // disc tree below and checked before writing anything, so the
+ // 30.71 GB Reborn disc gets an exact Thai refusal, not a crash.
+ LogLine([NSString stringWithFormat:@"install: free space=%llu bytes",FreeSpaceBytes()]);
  g_iso=[NSFileHandle fileHandleForReadingAtPath:isoPath];
  if(!g_iso){g_installError=@"เปิดไฟล์ ISO ไม่ได้";return NO;}
  uint64_t bases[]={0xFD90000,0,0x2080000,0x18300000};
@@ -571,9 +648,36 @@ static BOOL InstallGame(NSString*isoPath,NSString*assets){
   @try{[g_iso seekToFileOffset:bases[i]+32*2048];h=[g_iso readDataOfLength:2048];}
   @catch(NSException*e){continue;}
   if(h.length>=28&&memcmp(h.bytes,"MICROSOFT*XBOX*MEDIA",20)==0){
-   g_base=bases[i]; g_files=0;
+   g_base=bases[i]; g_files=0; g_scanFiles=0; g_scanBytes=0;
+   g_extractDone=0; g_extractPct=-1;
    LogLine([NSString stringWithFormat:@"install: XDVDFS header found base=0x%llx root sector=%u size=%u",
     g_base,Rd32(h,20),Rd32(h,24)]);
+   // Scan first: exact extracted size before writing a single byte.
+   if(!ScanDir(Rd32(h,20),Rd32(h,24),0)){
+    @try{[g_iso closeFile];}@catch(NSException*e){}
+    g_iso=nil;
+    LogLine([NSString stringWithFormat:@"install: scan failed: %@",g_installError]);
+    return NO;}
+   // Files already in assets/ are truncated/overwritten in place, so
+   // they do not need fresh space; only the growth plus a safety
+   // margin must be free. This is the space-saving path for switching
+   // original -> Reborn without deleting the old install first.
+   unsigned long long existing=DirSizeBytes(assets);
+   unsigned long long growth=g_scanBytes>existing?g_scanBytes-existing:0;
+   unsigned long long need=growth+512ULL*1024*1024;
+   unsigned long long freeSpace=FreeSpaceBytes();
+   LogLine([NSString stringWithFormat:
+    @"install: scan files=%ld extracted=%llu existingAssets=%llu needFree=%llu free=%llu",
+    g_scanFiles,g_scanBytes,existing,need,freeSpace]);
+   if(freeSpace<need){
+    @try{[g_iso closeFile];}@catch(NSException*e){}
+    g_iso=nil;
+    g_installError=[NSString stringWithFormat:
+     @"พื้นที่เครื่องไม่พอแตกไฟล์เกม\nเกมนี้แตกแล้วใช้ %.1f GB\nเครื่องเหลือ %.1f GB ต้องเคลียร์อีก %.1f GB แล้วกดเล่นอีกครั้ง",
+     g_scanBytes/1073741824.0,freeSpace/1073741824.0,
+     (need-freeSpace)/1073741824.0];
+    LogLine([NSString stringWithFormat:@"install: refused, %@",g_installError]);
+    return NO;}
    [fm createDirectoryAtPath:assets withIntermediateDirectories:YES attributes:nil error:nil];
    BOOL ok=ExtractDir(Rd32(h,20),Rd32(h,24),assets,0);
    @try{[g_iso closeFile];}@catch(NSException*e){}
@@ -583,13 +687,23 @@ static BOOL InstallGame(NSString*isoPath,NSString*assets){
    LogLine([NSString stringWithFormat:@"install: extract done ok=%d files=%ld default.xex=%llu bytes error=%@",
     ok,g_files,xexSize,g_installError?:@"(none)"]);
    if(!ok)return NO;
-   if(xexSize==0){g_installError=@"แตกไฟล์แล้วไม่พบ default.xex ไฟล์ ISO อาจไม่ใช่เกมนี้";return NO;}
-   if(g_files<100){g_installError=@"แตกไฟล์ได้น้อยผิดปกติ ไฟล์ ISO อาจเสียหาย";return NO;}
+   if(xexSize<1024*1024){g_installError=@"แตกไฟล์แล้วไม่พบ default.xex ไฟล์ ISO อาจไม่ใช่เกมนี้";return NO;}
+   if(g_files<100||g_files!=g_scanFiles){
+    g_installError=[NSString stringWithFormat:
+     @"แตกไฟล์ไม่ครบ (%ld จาก %ld ไฟล์) พื้นที่อาจเต็มหรือไฟล์ ISO เสียหาย",
+     g_files,g_scanFiles];return NO;}
+   if(![fm fileExistsAtPath:[assets stringByAppendingPathComponent:@"DAT/ytx/EN"]]){
+    g_installError=@"แตกไฟล์แล้วไม่พบข้อมูลเกม DAT ไฟล์ ISO อาจไม่ใช่เกมนี้";return NO;}
    // Completion marker: distinguishes a finished install from a partial
-   // one left behind by a crash, so Play never hands the engine half a game.
+   // one left behind by a crash, so Play never hands the engine half a
+   // game. Build 43 also records the ISO size so assets extracted from
+   // the 7.84 GB original are never mistaken for the 30.71 GB Reborn
+   // disc (or the reverse) when the file was placed manually.
    NSString*marker=[assets stringByAppendingPathComponent:@".ufc3-installed"];
-   [[NSString stringWithFormat:@"files=%ld\n",g_files]
+   [[NSString stringWithFormat:@"files=%ld\nisoSize=%llu\nextracted=%llu\n",
+     g_files,g_isoSize,g_scanBytes]
     writeToFile:marker atomically:YES encoding:NSUTF8StringEncoding error:nil];
+   LogLine(@"install: marker written, install complete");
    return YES;}}
  @try{[g_iso closeFile];}@catch(NSException*e){}
  g_iso=nil;
@@ -1537,7 +1651,14 @@ static BOOL ApplyAllMods(NSString*assets,NSString*isoPath){
 -(void)refresh{
  if(g_importing){self.playBtn.enabled=NO;self.importBtn.enabled=NO;return;}
  NSString*iso=FindISO();
- self.status.text=iso?[NSString stringWithFormat:@"เครื่องเย็น พร้อมเล่น\nไฟล์เกม: %@",iso]
+ unsigned long long isoSz=iso?[[NSFileManager defaultManager]
+  attributesOfItemAtPath:[Docs() stringByAppendingPathComponent:iso] error:nil].fileSize:0;
+ // Build 43: show the disc size so Jo can tell original (7.8 GB)
+ // from Reborn (30.7 GB), and warn that first Play extracts it.
+ self.status.text=iso?[NSString stringWithFormat:
+   @"เครื่องเย็น พร้อมเล่น\nไฟล์เกม: %@ (%.1f GB)%@",
+   iso,isoSz/1073741824.0,
+   isoSz>16ULL*1024*1024*1024?@"\nกดเล่นครั้งแรกจะแตกไฟล์ ใช้พื้นที่เพิ่มใกล้เคียงขนาดไฟล์":@""]
                      :@"ยังไม่มีไฟล์เกม\nเลือกไฟล์ ISO เพื่อเริ่มเล่น";
  self.playBtn.enabled=iso!=nil;self.playBtn.alpha=iso?1:.45;
  if(self.modsValue)self.modsValue.text=ModsInfo();
@@ -1565,7 +1686,7 @@ static BOOL ApplyAllMods(NSString*assets,NSString*isoPath){
  icon.layer.cornerRadius=12;icon.translatesAutoresizingMaskIntoConstraints=NO;
  UILabel*title=[self lab:@"UFC Undisputed 3" s:24 b:YES col:UIColor.whiteColor];
  title.adjustsFontSizeToFitWidth=YES;title.minimumScaleFactor=.7;
- UILabel*ver=[self lab:@"เวอร์ชัน 1.5 build 42" s:13 b:NO col:C(.82,.70,.72,1)];
+ UILabel*ver=[self lab:@"เวอร์ชัน 1.5 build 43" s:13 b:NO col:C(.82,.70,.72,1)];
  self.status=[self lab:@"" s:13 b:NO col:C(.90,.82,.84,1)];
  self.status.numberOfLines=0;self.status.lineBreakMode=NSLineBreakByWordWrapping;self.status.adjustsFontSizeToFitWidth=YES;self.status.minimumScaleFactor=.75;
  UIButton*sel=[self btn:@"นำเข้า ISO" s:14];self.importBtn=sel;
@@ -1940,26 +2061,54 @@ static BOOL ApplyAllMods(NSString*assets,NSString*isoPath){
    [fm attributesOfItemAtPath:[Docs() stringByAppendingPathComponent:prevISO] error:nil].fileSize:0;
   LogLine([NSString stringWithFormat:@"import: source=%@ size=%llu free=%llu previous=%@ (%llu bytes)",
    name,srcSize,freeSpace,prevISO?:@"(none)",prevSize]);
+  // Build 43: cap raised 16 GB -> 40 GB so the 30.71 GB Reborn mod
+  // disc imports. Free space is NOT refused up front any more: an
+  // APFS clone needs almost no extra space, so try that first and
+  // only demand srcSize free for the chunk-copy fallback.
   if(srcSize<100ULL*1024*1024)
    err=@"ไฟล์เล็กผิดปกติ อาจไม่ใช่ไฟล์เกม UFC";
-  else if(srcSize>16ULL*1024*1024*1024)
-   err=@"ไฟล์ใหญ่ผิดปกติ อาจไม่ใช่ไฟล์เกม UFC";
-  else if(freeSpace<srcSize+256ULL*1024*1024)
-   err=[NSString stringWithFormat:@"พื้นที่เครื่องเหลือ %.1f GB ต้องว่างอย่างน้อย %.1f GB สำหรับนำเข้าไฟล์เกม",
-    freeSpace/1073741824.0,(srcSize+256ULL*1024*1024)/1073741824.0];
-  if(!err){
-   if([fm fileExistsAtPath:tmp]){
-    LogLine(@"import: removing stale .importing before copy");
-    [fm removeItemAtPath:tmp error:nil];}
-   if(![fm createFileAtPath:tmp contents:nil attributes:nil])
-    err=@"สร้างไฟล์ชั่วคราวไม่ได้ พื้นที่อาจเต็ม";}
+  else if(srcSize>40ULL*1024*1024*1024)
+   err=[NSString stringWithFormat:
+    @"ไฟล์ใหญ่เกินไป (%.1f GB) เกม UFC รองรับสูงสุด 40 GB",
+    srcSize/1073741824.0];
+  if(!err&&[fm fileExistsAtPath:tmp]){
+   LogLine(@"import: removing stale .importing before copy");
+   [fm removeItemAtPath:tmp error:nil];}
   NSFileHandle*inH=nil,*outH=nil;
   unsigned long long copied=0;
+  BOOL cloned=NO;
   if(!err){
+   // APFS clone: shares blocks with the source, so importing a
+   // 30 GB disc costs ~0 extra GB and finishes instantly. Fails
+   // cleanly across volumes/providers; then we chunk-copy below.
+   errno=0;
+   int rc=copyfile(u.path.UTF8String,tmp.UTF8String,NULL,COPYFILE_CLONE);
+   unsigned long long cloneSize=[fm attributesOfItemAtPath:tmp error:nil].fileSize;
+   if(rc==0&&cloneSize==srcSize){
+    cloned=YES;copied=srcSize;
+    LogLine([NSString stringWithFormat:
+     @"import: APFS clone ok (%llu bytes, no extra disk used)",srcSize]);
+    dispatch_async(dispatch_get_main_queue(),^{
+     self.importProgress.progress=1;
+     self.status.text=@"กำลังนำเข้าไฟล์เกม 100%\nอย่าปิดแอป";});}
+   else{
+    LogLine([NSString stringWithFormat:
+     @"import: clone unavailable rc=%d errno=%d (%s), falling back to chunk copy",
+     rc,errno,strerror(errno)]);
+    [fm removeItemAtPath:tmp error:nil];
+    freeSpace=FreeSpaceBytes();
+    if(freeSpace<srcSize+256ULL*1024*1024)
+     err=[NSString stringWithFormat:
+      @"พื้นที่เครื่องไม่พอนำเข้าไฟล์เกม\nไฟล์เกม %.1f GB เครื่องเหลือ %.1f GB\nต้องเคลียร์อีก %.1f GB แล้วนำเข้าใหม่",
+      srcSize/1073741824.0,freeSpace/1073741824.0,
+      (srcSize+256ULL*1024*1024-freeSpace)/1073741824.0];
+    else if(![fm createFileAtPath:tmp contents:nil attributes:nil])
+     err=@"สร้างไฟล์ชั่วคราวไม่ได้ พื้นที่อาจเต็ม";}}
+  if(!err&&!cloned){
    inH=[NSFileHandle fileHandleForReadingAtPath:u.path];
    outH=[NSFileHandle fileHandleForWritingAtPath:tmp];
    if(!inH||!outH)err=@"เปิดไฟล์ต้นทางหรือไฟล์ชั่วคราวไม่ได้ (ถ้าไฟล์อยู่บน iCloud ให้ดาวน์โหลดลงเครื่องในแอปไฟล์ก่อน)";}
-  if(!err){
+  if(!err&&!cloned){
    LogLine(@"import: chunk copy start (1 MB chunks, background queue)");
    int lastPct=-1,lastLogged=-10;
    @try{
@@ -2068,10 +2217,21 @@ static BOOL ApplyAllMods(NSString*assets,NSString*isoPath){
  NSString*marker=[assets stringByAppendingPathComponent:@".ufc3-installed"];
  NSFileManager*fm=NSFileManager.defaultManager;
  NSString*markerText=[NSString stringWithContentsOfFile:marker encoding:NSUTF8StringEncoding error:nil];
- long markerFiles=0;
- if(markerText)sscanf(markerText.UTF8String,"files=%ld",&markerFiles);
- BOOL installed=markerFiles>=4000&&[fm attributesOfItemAtPath:xex error:nil].fileSize>1024*1024&&[fm fileExistsAtPath:[assets stringByAppendingPathComponent:@"DAT/ytx/EN"]];
- LogLine([NSString stringWithFormat:@"play: markerFiles=%ld",markerFiles]);
+ long markerFiles=0; unsigned long long markerIsoSize=0;
+ if(markerText){
+  sscanf(markerText.UTF8String,"files=%ld",&markerFiles);
+  const char*mp=strstr(markerText.UTF8String,"isoSize=");
+  if(mp)sscanf(mp,"isoSize=%llu",&markerIsoSize);}
+ unsigned long long curIsoSize=iso?
+  [fm attributesOfItemAtPath:[Docs() stringByAppendingPathComponent:iso] error:nil].fileSize:0;
+ // Build 43: assets must come from THIS disc. A marker without isoSize
+ // (Build 42 and older) or with a different size means re-extract, so
+ // swapping original <-> Reborn can never silently play stale assets.
+ BOOL sameDisc=!iso||markerIsoSize==curIsoSize||
+  (!markerIsoSize&&curIsoSize<=16ULL*1024*1024*1024);
+ BOOL installed=sameDisc&&markerFiles>=4000&&[fm attributesOfItemAtPath:xex error:nil].fileSize>1024*1024&&[fm fileExistsAtPath:[assets stringByAppendingPathComponent:@"DAT/ytx/EN"]];
+ LogLine([NSString stringWithFormat:@"play: markerFiles=%ld markerIsoSize=%llu curIsoSize=%llu sameDisc=%d",
+  markerFiles,markerIsoSize,curIsoSize,sameDisc]);
  LogLine([NSString stringWithFormat:@"play: iso=%@ installed=%d xexExists=%d",
   iso?:@"(none)",installed,[fm fileExistsAtPath:xex]]);
  if(!installed){
@@ -2079,13 +2239,21 @@ static BOOL ApplyAllMods(NSString*assets,NSString*isoPath){
    self.status.text=@"ยังไม่มีไฟล์เกม\nเลือกไฟล์ ISO เพื่อเริ่มเล่น";
    LogLine(@"play: no ISO, abort");g_playing=NO;return;}
   self.status.text=@"กำลังติดตั้งไฟล์เกมครั้งแรก\nรอสักครู่ อย่าปิดแอป"; self.playBtn.enabled=NO;
+  self.importProgress.hidden=NO;self.importProgress.progress=0;
+  __weak typeof(self)weakSelf=self;
+  g_installProgress=^(float frac){
+   weakSelf.importProgress.progress=frac;
+   weakSelf.status.text=[NSString stringWithFormat:
+    @"กำลังแตกไฟล์เกม %d%%\nอย่าปิดแอป",(int)(frac*100)];};
   NSString*isoPath=[Docs() stringByAppendingPathComponent:iso];
   dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
    BOOL ok=NO; NSString*err=nil;
    @try{ok=InstallGame(isoPath,assets);err=g_installError;}
    @catch(NSException*e){ok=NO;err=e.reason;
     LogLine([NSString stringWithFormat:@"play: install exception %@",e.reason]);}
+   g_installProgress=nil;
    dispatch_async(dispatch_get_main_queue(),^{
+    self.importProgress.hidden=YES;
     if(ok){LogLine(@"play: install ok, continuing to engine");g_playing=NO;[self play];}
     else{
      self.status.text=[NSString stringWithFormat:@"ติดตั้งไฟล์เกมไม่สำเร็จ\n%@",
